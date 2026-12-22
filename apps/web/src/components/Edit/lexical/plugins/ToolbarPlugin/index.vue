@@ -29,7 +29,7 @@ import { $isDecoratorBlockNode, useLexicalComposer } from 'lexical-vue';
 import { onMounted, onUnmounted, ref, watchEffect } from 'vue';
 import { $isListNode, ListNode } from '@lexical/list';
 import { $isHeadingNode } from '@lexical/rich-text';
-import { CODE_LANGUAGE_MAP, getLanguageFriendlyName } from '@lexical/code';
+import { CODE_LANGUAGE_MAP, getLanguageFriendlyName } from '@lexical/code-prism';
 import { $isCustomCodeNode } from '../../nodes/CustomCodeNode';
 import { $isImageNode } from '../../nodes/ImageNode';
 import BlockFormatDropDown from './BlockFormatDropDown.vue';

@@ -98,7 +98,7 @@ export class ProjectCreator {
     private initialize: (project: string, root: string) => void = () => {},
   ) {}
 
-  async create(name: string, username: string): Promise<string> {
+  resolveName(name: string) {
     if (
       typeof name !== 'string' ||
       !name.trim() ||
@@ -120,6 +120,11 @@ export class ProjectCreator {
     } catch {
       throw new ProjectCreationError('INVALID_PROJECT');
     }
+    return {project, root};
+  }
+
+  async create(name: string, username: string): Promise<string> {
+    const {project, root} = this.resolveName(name);
     try {
       // Non-recursive mkdir is exclusive, including when two clients use the same name.
       await fs.mkdir(root);

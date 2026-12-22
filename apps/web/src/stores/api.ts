@@ -1,5 +1,5 @@
 import axios from 'axios';
-import type { CopyRequest } from '@amcui/exam-core';
+import { replaceExam, type CopyRequest } from '@amcui/exam-core';
 import Papa from 'papaparse';
 import io from 'socket.io-client';
 import type { Socket } from 'socket.io-client';
@@ -10,7 +10,7 @@ import { Dialog, Notify } from 'quasar';
 import ProgressDialog from '../components/ProgressDialog.vue';
 import * as Sentry from '@sentry/vue';
 import { defineStore } from 'pinia';
-import { ref } from 'vue';
+import { computed, nextTick, ref } from 'vue';
 import * as Y from 'yjs';
 import { WebsocketProvider } from 'y-websocket';
 import { type Awareness } from 'y-protocols/awareness';
@@ -35,6 +35,10 @@ export const useApiStore = defineStore('api', () => {
 
   const connected = ref<Record<string, { username: string; colorIndex: number }>>({});
   const yjsSynced = ref(false);
+  const projectReady = ref(false);
+  const isReadOnly = computed(
+    () => !!options.value.status.archived || options.value.status.archiving === '1'
+  );
   const logs = ref<any>({});
   const sortedLogs = ref<any>([]);
   const typeOfScan = ref([
@@ -48,6 +52,20 @@ export const useApiStore = defineStore('api', () => {
     if (config && config.headers && store.token) {
       config.headers.Authorization = `Bearer ${store.token}`;
     }
+    const url = String(config.url || '');
+    if (
+      project.value &&
+      isReadOnly.value &&
+      url.startsWith(PROJECT_URL.value + '/') &&
+      !['get', 'head'].includes(String(config.method || 'get').toLowerCase()) &&
+      !(
+        config.method === 'post' &&
+        options.value.status.archiving !== '1' &&
+        ['/rename', '/delete'].includes(url.slice(PROJECT_URL.value.length))
+      ) &&
+      !/\/(copy\/(project|content|graphics|codes)|archive(?:\/preview)?)$/.test(url)
+    )
+      return Promise.reject(new Error('This project is archived and read-only'));
     return config;
   });
   $http.value.interceptors.response.use(
@@ -98,22 +116,25 @@ export const useApiStore = defineStore('api', () => {
   }
 
   function loadOptions() {
-    $http.value.get(API_URL.value + '/project/' + project.value + '/options').then((r) => {
+    const name = project.value;
+    return $http.value.get(API_URL.value + '/project/' + name + '/options').then(async (r) => {
+      if (name !== project.value) return;
       const data: any = r.data;
       options.value.users = data.users || [];
       options.value.users.sort();
       options.value.options = data.options || {};
-      options.value.status = Object.assign({ locked: '0' }, data.status);
+      await applyProjectStatus(Object.assign({ locked: '0' }, data.status));
       if (options.value.status.locked != '0') {
         showProgressDialog();
       }
     });
   }
 
-  let ydoc: Y.Doc;
-  let awareness: Awareness;
-  let yjsProvider: WebsocketProvider;
-  let allClientIds: number[];
+  let ydoc: Y.Doc | undefined;
+  let awareness: Awareness | undefined;
+  let yjsProvider: WebsocketProvider | undefined;
+  let allClientIds: number[] = [];
+  let frozenGeneration = 0;
   const awarenessIndex = ref<any>({});
 
   // new yjs connection
@@ -140,37 +161,49 @@ export const useApiStore = defineStore('api', () => {
     });
     yjsProvider.on('sync', function (isSynced: boolean) {
       yjsSynced.value = isSynced;
+      projectReady.value = isSynced;
+      if (isSynced) {
+        const log = getLog('connecting');
+        log.end = new Date();
+        log.progress = 1;
+        log.code = 0;
+        log.err = '';
+      }
     });
     yjsProvider.on('connection-error', (WSErrorEvent: any) => {
-      yjsProvider.disconnect();
+      // Keep automatic retries enabled during temporary project maintenance.
+      if (isReadOnly.value) return;
+      void loadOptions().catch(() => {});
       console.error('connection-error', WSErrorEvent);
       const log = getLog('connecting');
       log.end = new Date();
       log.progress = 1;
       log.code = 1;
-      log.err = 'Socket connection error, check firewall or project permissions.';
+      log.err =
+        'Socket connection error, retrying. Check firewall or project permissions if it persists.';
       options.value.status.locked = '0';
       showProgressDialog();
     });
 
-    awareness = yjsProvider.awareness;
-    awareness.on('change', ({ added }: { added: any }) => {
+    const currentAwareness = yjsProvider.awareness;
+    awareness = currentAwareness;
+    currentAwareness.on('change', ({ added }: { added: any }) => {
       added.forEach((clientId: number) => {
         if (!allClientIds.includes(clientId)) {
           allClientIds.push(clientId);
         }
       });
-      if (!allClientIds.includes(awareness?.clientID)) {
-        allClientIds.push(awareness?.clientID);
+      if (!allClientIds.includes(currentAwareness?.clientID)) {
+        allClientIds.push(currentAwareness?.clientID);
       }
       const index: any = {};
       const all: {
         [key: string]: { username: string; colorIndex: number };
       } = {};
-      awareness.getStates().forEach((value, key) => {
+      currentAwareness.getStates().forEach((value, key) => {
         value.user.colorIndex = getColorIndex(key);
         all[key] = value.user;
-        if (key !== awareness?.clientID) {
+        if (key !== currentAwareness?.clientID) {
           value.location?.forEach((location: string) => {
             if (!index.hasOwnProperty(location)) {
               index[location] = [];
@@ -185,10 +218,45 @@ export const useApiStore = defineStore('api', () => {
       awarenessIndex.value = index;
       connected.value = all;
     });
-    awareness.setLocalStateField('user', {
+    currentAwareness.setLocalStateField('user', {
       username: store.user?.username
     });
     console.timeEnd('connectYjs');
+  }
+
+  async function loadFrozenProject(name: string) {
+    const generation = ++frozenGeneration;
+    const response = await $http.value.get(
+      API_URL.value + '/project/' + encodeURIComponent(name) + '/static/data.json'
+    );
+    if (generation !== frozenGeneration || project.value !== name || !isReadOnly.value) return;
+    projectReady.value = false;
+    await nextTick();
+    if (generation !== frozenGeneration || project.value !== name || !isReadOnly.value) return;
+    ydoc?.destroy();
+    ydoc = new Y.Doc();
+    replaceExam(ydoc, response.data, 'archive');
+    projectReady.value = true;
+  }
+
+  async function applyProjectStatus(status: Options['status']) {
+    const wasReadOnly = isReadOnly.value;
+    const wasArchived = options.value.status.archived;
+    options.value.status = status;
+    if (isReadOnly.value) {
+      yjsProvider?.destroy();
+      yjsProvider = undefined;
+      yjsSynced.value = false;
+      connected.value = {};
+      awarenessIndex.value = {};
+      if (ydoc) projectReady.value = true;
+      if (status.archived && status.archiving !== '1' && (!wasArchived || !projectReady.value))
+        await loadFrozenProject(project.value);
+    } else if (wasReadOnly && project.value) {
+      projectReady.value = false;
+      ydoc?.destroy();
+      connectYjs(project.value);
+    }
   }
 
   function getColorIndex(id: number) {
@@ -198,10 +266,11 @@ export const useApiStore = defineStore('api', () => {
   }
 
   function setAwarenessLocation(locations: string[]) {
-    awareness.setLocalStateField('location', locations);
+    if (!isReadOnly.value && awareness) awareness.setLocalStateField('location', locations);
   }
 
   function addAwarenessLocation(location: string, removeRegex?: RegExp) {
+    if (isReadOnly.value || !awareness) return;
     let locations = awareness.getLocalState()?.location || [];
     if (removeRegex) {
       locations = locations.filter((l: string) => !removeRegex.test(l));
@@ -211,6 +280,7 @@ export const useApiStore = defineStore('api', () => {
   }
 
   function removeAwarenessLocation(location: string) {
+    if (isReadOnly.value || !awareness) return;
     const locations = awareness.getLocalState()?.location || [];
     const index = locations.indexOf(location);
     if (index > -1) {
@@ -224,7 +294,7 @@ export const useApiStore = defineStore('api', () => {
       setAwarenessLocation([]);
     }
     if (yjsProvider) {
-      yjsProvider.disconnect();
+      yjsProvider.destroy();
     }
     if (ydoc) {
       ydoc.destroy();
@@ -232,7 +302,17 @@ export const useApiStore = defineStore('api', () => {
     if (socket) {
       socket.disconnect();
     }
+    frozenGeneration++;
+    ydoc = undefined;
+    yjsProvider = undefined;
+    awareness = undefined;
     yjsSynced.value = false;
+    projectReady.value = false;
+    connected.value = {};
+    awarenessIndex.value = {};
+    project.value = '';
+    PROJECT_URL.value = '';
+    options.value = { users: [], options: {}, status: { locked: '0' } };
   }
 
   window.addEventListener('beforeunload', () => {
@@ -242,9 +322,11 @@ export const useApiStore = defineStore('api', () => {
   return {
     replaceUnicodeErrorWithText,
     getYdoc() {
-      return ydoc;
+      return ydoc!;
     },
     yjsSynced,
+    projectReady,
+    isReadOnly,
     awarenessIndex,
     setAwarenessLocation,
     addAwarenessLocation,
@@ -298,6 +380,17 @@ export const useApiStore = defineStore('api', () => {
     getDownloadZipURL() {
       return API_URL.value + '/project/' + project.value + '/zip/pdf?token=' + store.token;
     },
+    getAnnotatedURL(student: number, copy: number) {
+      return (
+        PROJECT_URL.value +
+        '/annotated/' +
+        student +
+        '/' +
+        copy +
+        '?token=' +
+        encodeURIComponent(store.token || '')
+      );
+    },
     getAnnotateZipURL() {
       return API_URL.value + '/project/' + project.value + '/zip/annotate?token=' + store.token;
     },
@@ -324,7 +417,7 @@ export const useApiStore = defineStore('api', () => {
         })
         .then((response: any) => response.data as string);
     },
-    loadProject(projectName: string) {
+    loadProject(projectName: string, initialOptions?: Options) {
       if (project.value === projectName) return;
       Sentry.setUser({ username: store.user?.username });
       Sentry.setContext('project', {
@@ -333,6 +426,7 @@ export const useApiStore = defineStore('api', () => {
 
       unloadProject();
 
+      options.value = initialOptions || { users: [], options: {}, status: { locked: '0' } };
       project.value = projectName;
       PROJECT_URL.value = `${API_URL.value}/project/${project.value}`;
       newLog('connecting');
@@ -354,12 +448,21 @@ export const useApiStore = defineStore('api', () => {
         path: path
       });
 
-      loadOptions();
-      // start new channel
-      connectYjs(projectName);
+      if (!initialOptions) void loadOptions().catch(() => {});
+      if (!isReadOnly.value) connectYjs(projectName);
+      else if (options.value.status.archived && options.value.status.archiving !== '1')
+        void loadFrozenProject(projectName).catch(() =>
+          Notify.create({ type: 'negative', message: 'Unable to load archived exam' })
+        );
+      socket.on('update:status', (status: Options['status']) => {
+        void applyProjectStatus(status).catch(() =>
+          Notify.create({ type: 'negative', message: 'Unable to reload project' })
+        );
+      });
 
       // legacy channel for logs
       socket.on('connect', () => {
+        void loadOptions().catch(() => {});
         const log = getLog('connecting');
         log.end = new Date();
         log.progress = 1;
@@ -497,6 +600,7 @@ export const useApiStore = defineStore('api', () => {
     showProgressDialog,
     loadOptions,
     saveOptions() {
+      if (isReadOnly.value) return Promise.resolve();
       return $http.value.post(API_URL.value + '/project/' + project.value + '/options', {
         options: options.value.options
       });
@@ -520,6 +624,7 @@ export const useApiStore = defineStore('api', () => {
       );
     },
     preview(data: ExamData, setReplaceUnicodeErrorWithText: boolean = false) {
+      if (isReadOnly.value) return;
       replaceUnicodeErrorWithText.value = setReplaceUnicodeErrorWithText;
       if (setReplaceUnicodeErrorWithText) {
         // Add Unicode suppression commands to the LaTeX preamble

@@ -59,7 +59,7 @@
           </q-route-tab>
           <q-route-tab
             :to="{ name: 'Scan', params: { project: API.project } }"
-            :disable="!API.options.status.printed"
+            :disable="API.isReadOnly || !API.options.status.printed"
             label="Scan"
           >
             <awareness-indicator id="Scan" class="awareness-tab-indicator" floating />
@@ -70,7 +70,11 @@
           <q-route-tab :to="{ name: 'Options', params: { project: API.project } }" label="Options">
             <awareness-indicator id="Options" class="awareness-tab-indicator" floating />
           </q-route-tab>
-          <q-route-tab :to="{ name: 'History', params: { project: API.project } }" label="History">
+          <q-route-tab
+            :to="{ name: 'History', params: { project: API.project } }"
+            label="History"
+            :disable="API.isReadOnly"
+          >
             <awareness-indicator id="History" class="awareness-tab-indicator" floating />
           </q-route-tab>
         </q-tabs>
@@ -101,6 +105,13 @@
       <router-view name="LeftDrawer" />
     </q-drawer>
     <q-page-container class="main">
+      <q-banner v-if="API.isReadOnly" class="bg-grey-3" role="status">
+        {{
+          API.options.status.archiving === '1'
+            ? 'Archiving project — editing and generation are disabled.'
+            : 'Archived project — read-only.'
+        }}
+      </q-banner>
       <router-view />
     </q-page-container>
   </q-layout>

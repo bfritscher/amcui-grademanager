@@ -53,7 +53,9 @@ export class ExamPreviews {
     if (!/^[0-9a-f-]{36}$/.test(id)) throw new Error('INVALID_PREVIEW_ID');
     return path.join(this.projectsRoot, '.previews', project, id);
   }
-  async wait(project: string) { await this.queues.get(project); }
+  async wait(project: string) {
+    await this.queues.get(project);
+  }
   async enqueue(project: string, username: string, rendered?: RenderedExam) {
     ExamDocuments.projectName(project);
     if (rendered) validateSourceFiles(this.projectsRoot, project, rendered);

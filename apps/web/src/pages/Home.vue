@@ -152,7 +152,7 @@ export default defineComponent({
         }
       };
       if (project.status?.archived) {
-        route.name = 'ArchivedProject';
+        route.name = 'Grade';
       } else if (project.status && project.status.annotated) {
         route.name = 'Grade';
       } else if (project.status && project.status.printed) {

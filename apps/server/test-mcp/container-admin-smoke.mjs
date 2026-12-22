@@ -1,13 +1,14 @@
 // Run inside the disposable server container, with no production data mounts.
 import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import path from 'node:path';
 import fs from 'fs-extra';
 import bcrypt from 'bcrypt';
 import {createClient} from 'redis';
 import ACL from 'acl2';
-import {DatabaseSync} from 'node:sqlite';
 import {PDFDocument} from 'pdf-lib';
+import {DatabaseSync} from 'node:sqlite';
 import * as Y from 'yjs';
 import {createSection, putEntity, readExam} from '@amcui/exam-core';
 
@@ -20,6 +21,7 @@ const base = 'http://127.0.0.1:9001';
 const username = 'admin-smoke-' + randomUUID();
 const project = 'archive-smoke-' + randomUUID();
 const copy = project + '-copy';
+const renamed = project + '-renamed';
 const redis = await createClient({url: 'redis://redis:6379'}).connect();
 const acl = new ACL(new ACL.redisBackend({redis, prefix: 'acl'}));
 let jwt;
@@ -104,26 +106,62 @@ try {
     path.join(folder, 'students.csv'),
     'id,name,Total,Grade,FinalGrade\n00123,Example Student,8,5,5\n',
   );
-  const schemas = {
+  const source = String.raw`\documentclass[a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{automultiplechoice}
+\begin{document}
+\exemplaire{1}{
+\begin{question}{Q1}What is 2 + 2?
+\begin{reponses}\bonne{4}\mauvaise{5}\end{reponses}
+\end{question}}
+\end{document}`;
+  await fs.writeFile(path.join(folder, 'source.tex'), source);
+  await fs.ensureDir(path.join(folder, 'out/render-data'));
+  execFileSync(
+    'auto-multiple-choice',
+    [
+      'prepare',
+      '--with',
+      'pdflatex',
+      '--filter',
+      'latex',
+      '--out-corrige',
+      'out/sujet.pdf',
+      '--mode',
+      'k',
+      '--n-copies',
+      '1',
+      'source.tex',
+      '--data',
+      path.join(folder, 'out/render-data'),
+    ],
+    {cwd: folder, timeout: 60000},
+  );
+  // Use the installed AMC modules to create and upgrade the actual database schemas.
+  execFileSync('perl', [
+    '-MAMC::Data',
+    '-e',
+    'my $data = AMC::Data->new($ARGV[0]); for my $name (qw(capture scoring association layout report)) { $data->module($name); } $data->disconnect;',
+    path.join(folder, 'data'),
+  ]);
+  const records = {
     capture:
-      "CREATE TABLE capture_page(student INTEGER,page INTEGER,copy INTEGER,src TEXT,timestamp_auto INTEGER,timestamp_manual INTEGER,timestamp_annotate INTEGER); INSERT INTO capture_page VALUES(1,1,0,'%PROJET/scans/a.png',10,10,20); CREATE TABLE capture_failed(filename TEXT); CREATE TABLE capture_zone(imagedata BLOB); INSERT INTO capture_zone VALUES(zeroblob(2000000));",
+      "INSERT INTO capture_page(student,page,copy,src,timestamp_auto,timestamp_manual,timestamp_annotate) VALUES(1,1,0,'%PROJET/scans/a.png',10,10,0); INSERT OR REPLACE INTO capture_variables(name,value) VALUES('annotate_source_change','15'); INSERT INTO capture_zone(imagedata,student,copy,type,id_a,id_b,manual,black,total) VALUES(zeroblob(2000000),1,0,4,1,1,-1,100,100);",
     scoring:
-      "CREATE TABLE scoring_score(student INTEGER,copy INTEGER,question INTEGER,score REAL,max REAL,why TEXT); INSERT INTO scoring_score VALUES(1,0,1,8,10,''); CREATE TABLE scoring_title(question INTEGER,title TEXT); INSERT INTO scoring_title VALUES(1,'Q1'); CREATE TABLE scoring_question(student INTEGER,question INTEGER,indicative INTEGER); INSERT INTO scoring_question VALUES(1,1,0);",
+      "INSERT INTO scoring_score(student,copy,question,score,max,why) VALUES(1,0,1,8,10,''); INSERT INTO scoring_title(question,title) VALUES(1,'Q1'); INSERT INTO scoring_question(student,question,indicative,type,strategy) VALUES(1,1,0,1,''); INSERT INTO scoring_answer(student,question,answer,correct) VALUES(1,1,1,1);",
     association:
-      "CREATE TABLE association_association(student INTEGER,copy INTEGER,manual TEXT,auto TEXT); INSERT INTO association_association VALUES(1,0,NULL,'00123');",
-    layout: 'CREATE TABLE layout_page(student INTEGER);',
+      "INSERT INTO association_association(student,copy,manual,auto) VALUES(1,0,NULL,'00123');",
+    layout: 'INSERT INTO layout_box(student,page,question) VALUES(1,1,1);',
     report:
-      "CREATE TABLE report_student(student INTEGER,copy INTEGER,file TEXT,type INTEGER); INSERT INTO report_student VALUES(1,0,'student.pdf',1); CREATE TABLE report_directory(type INTEGER,directory TEXT); INSERT INTO report_directory VALUES(1,'cr/corrections/pdf');",
+      "INSERT INTO report_student(student,copy,file,type,timestamp) VALUES(1,0,'student.pdf',1,20); INSERT OR REPLACE INTO report_directory(type,directory) VALUES(1,'cr/corrections/pdf');",
   };
-  for (const [name, sql] of Object.entries(schemas)) {
+  for (const [name, sql] of Object.entries(records)) {
     const db = new DatabaseSync(path.join(folder, 'data', name + '.sqlite'));
     db.exec(sql);
     db.close();
   }
-  const pdf = await PDFDocument.create();
-  pdf.addPage();
-  const bytes = await pdf.save();
-  await fs.writeFile(path.join(folder, 'out/sujet.pdf'), bytes);
+  const bytes = await fs.readFile(path.join(folder, 'out/sujet.pdf'));
   await fs.writeFile(
     path.join(folder, 'cr/corrections/pdf/student.pdf'),
     bytes,
@@ -131,6 +169,7 @@ try {
   await fs.writeFile(path.join(folder, 'scans/a.png'), 'synthetic scan');
   await fs.writeFile(path.join(folder, '.git/history'), 'history');
   const doc = new Y.Doc();
+  doc.getText('source').insert(0, source);
   putEntity(doc, 'sections', createSection());
   await fs.writeJson(path.join(folder, 'data.json'), readExam(doc));
   doc.destroy();
@@ -141,22 +180,87 @@ try {
     {},
   );
   assert(preview.bytes > 2000000);
-  const queued = await http('/admin/project/' + project + '/archive', {}, 202);
+  const beforeScores = await http('/project/' + project + '/scores');
+  const beforeStats = await http('/project/' + project + '/stats');
+  await http('/project/' + project + '/gradefiles', [
+    {name: 'Imported grades', data: [{id: '00123', bonus: 1}]},
+  ]);
+  const member = username + '-teacher';
+  await redis.SET(
+    'user:' + member,
+    JSON.stringify({
+      username: member,
+      password: await bcrypt.hash(password, 4),
+    }),
+  );
+  await acl.addUserRoles(member, [project]);
+  const adminJwt = jwt;
+  jwt = (await http('/login', {username: member, password})).token;
+  await http('/admin/jobs', undefined, 403);
+  const queued = await http('/project/' + project + '/archive', {}, 202);
+  assert.equal(
+    (await http('/project/' + project + '/archive/status')).job.id,
+    queued.id,
+  );
+  jwt = adminJwt;
   const result = await job(queued.id);
   assert(result.result.reclaimedBytes > 1000000);
-  const snapshot = await http('/project/' + project + '/archive');
-  assert.equal(snapshot.results.rows[0].id, '00123');
-  assert.equal(snapshot.results.rows[0].FinalGrade, 5);
-  for (const name of ['scans', '.git', 'data', 'cr', 'out'])
+  const savedCsv = await http('/project/' + project + '/csv');
+  assert(savedCsv.includes('00123,Example Student,8,5,5'));
+  const archiveStatus = await http('/project/' + project + '/archive/status');
+  assert.equal(archiveStatus.state, 'archived');
+  assert.equal(archiveStatus.cleanupPending, false);
+  for (const name of [
+    'data/capture.sqlite',
+    'data/scoring.sqlite',
+    'cr/corrections/pdf/student.pdf',
+  ])
+    assert.equal(await fs.pathExists(path.join(folder, name)), true);
+  const compacted = new DatabaseSync(path.join(folder, 'data/capture.sqlite'));
+  assert.equal(
+    compacted.prepare('SELECT length(imagedata) bytes FROM capture_zone').get()
+      .bytes,
+    0,
+  );
+  compacted.close();
+  assert.deepEqual(await http('/project/' + project + '/scores'), beforeScores);
+  assert.deepEqual(await http('/project/' + project + '/stats'), beforeStats);
+  assert.equal(
+    (await http('/project/' + project + '/gradefiles'))[0].name,
+    'Imported grades',
+  );
+  assert(
+    (await http('/project/' + project + '/static/data.json')).sections.length,
+  );
+  for (const name of ['scans', '.git'])
     assert.equal(await fs.pathExists(path.join(folder, name)), false);
   await http('/project/' + project + '/print', {}, 409);
   await http('/project/' + project + '/mark', undefined, 409);
-  const download = await fetch(
-    base + '/project/' + project + '/archive/files/papers',
-    {headers: {Authorization: 'Bearer ' + jwt}},
-  );
-  assert.equal(download.status, 200);
-  assert((await download.arrayBuffer()).byteLength > 100);
+  for (const mode of ['all', 'firstpage']) {
+    const response = await fetch(
+      base + '/project/' + project + '/merged/' + mode,
+      {
+        headers: {Authorization: 'Bearer ' + jwt},
+      },
+    );
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get('content-type'), /^application\/pdf/);
+    assert.equal(
+      (await PDFDocument.load(await response.arrayBuffer())).getPageCount(),
+      1,
+    );
+  }
+  assert.deepEqual(await fs.readdir(path.join(folder, 'cr/corrections')), [
+    'pdf',
+  ]);
+  for (const endpoint of ['zip/annotate', 'annotated/1/0']) {
+    const response = await fetch(
+      base + '/project/' + project + '/' + endpoint,
+      {headers: {Authorization: 'Bearer ' + jwt}},
+    );
+    assert.equal(response.status, 200, endpoint);
+    assert((await response.arrayBuffer()).byteLength > 100);
+  }
   await http('/project/' + project + '/copy/project', {project: copy});
   assert.equal(
     (await http('/project/' + copy + '/options')).status.archived,
@@ -167,14 +271,25 @@ try {
       await fs.readFile(path.join(root, copy, 'students.csv'), 'utf8')
     ).includes('Example Student'),
   );
-  await http('/admin/project/' + project + '/delete', {});
+  assert.equal(
+    await http('/project/' + project + '/rename', {name: renamed}),
+    renamed,
+  );
+  assert.equal(
+    (await http('/project/' + renamed + '/archive/status')).state,
+    'archived',
+  );
+  await http('/project/' + renamed + '/mark', undefined, 409);
+  await http('/project/' + renamed + '/delete', {});
+  assert.equal(await fs.pathExists(path.join(root, renamed)), false);
   await http('/project/' + copy + '/delete', {});
   await http('/admin/user/' + username + '/state', {status: 'disabled'}, 409); // Last administrator is protected.
   console.log(
-    'PASS: full HTTP admin inventory → verified archive worker → static grades/PDF → grading blocked → fresh copy → cleanup; malformed login and last-admin protection',
+    'PASS: full HTTP admin inventory → verified archive worker → normal grades/PDF → grading blocked → fresh copy → cleanup; malformed login and last-admin protection',
   );
 } finally {
   if (jwt) {
+    await http('/admin/project/' + renamed + '/delete', {}).catch(() => {});
     await http('/admin/project/' + project + '/delete', {}).catch(() => {});
     await http('/project/' + copy + '/delete', {}).catch(() => {});
   }

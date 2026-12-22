@@ -59,7 +59,7 @@
       >
         <q-tab-panel name="students" class="q-pa-none col column no-wrap">
           <template v-if="tabSelected === 'students'">
-            <add-file-box />
+            <add-file-box v-if="!API.isReadOnly" />
             <div v-if="ui.showDataTable" class="q-ma-md">
               <div class="text-h6">
                 Datatable
@@ -102,8 +102,7 @@
             </div>
             <q-banner v-if="showMatchLookupWarning" inline-actions class="text-white bg-orange">
               Warning: It is recommended to have at least one of the following column for manual
-              matching: <em>{{ matchLookups.join(', ') }}</em
-              >.
+              matching: <em>{{ matchLookups.join(', ') }}</em>.
             </q-banner>
             <q-table
               v-model:pagination="ui.pagination"
@@ -120,7 +119,7 @@
               flat
             >
               <template #top-left="">
-                <score-why-banner></score-why-banner>
+                <score-why-banner v-if="!API.isReadOnly"></score-why-banner>
               </template>
               <template #top-right="props">
                 <q-input v-model="ui.filter" dense debounce="300" placeholder="Search">
@@ -144,6 +143,7 @@
                       icon="mdi-table-edit"
                       flat
                       label="Edit"
+                      :disable="API.isReadOnly"
                       @click="showEditColumnsDialog()"
                     ></q-btn>
                   </q-th>
@@ -154,6 +154,7 @@
                     <span style="font-size: 70%">FinalGrade</span>
                     <q-input
                       v-model="API.options.options.final_grade_formula"
+                      :readonly="API.isReadOnly"
                       label="Final grade formula"
                       style="width: 185px"
                       debounce="500"
@@ -170,6 +171,7 @@
                     <span style="font-size: 70%">Grade</span>
                     <q-input
                       v-model="API.options.options.points_max"
+                      :readonly="API.isReadOnly"
                       label="Points"
                       debounce="500"
                       class="text-right"
@@ -239,6 +241,7 @@
                       size="md"
                       flat
                       aria-label="manual association"
+                      :disable="API.isReadOnly"
                       @click="showAssociationDialog(props.row)"
                       >manual match</q-btn
                     >
@@ -250,6 +253,7 @@
                       icon="sym_o_close"
                       aria-label="remove student"
                       color="negative"
+                      :disable="API.isReadOnly"
                       @click="gradeService.removeStudent(props.row)"
                     >
                       <q-tooltip>remove student</q-tooltip>
@@ -262,6 +266,7 @@
                       icon="sym_o_link_off"
                       aria-label="unmatch student"
                       color="secondary"
+                      :disable="API.isReadOnly"
                       @click="gradeService.unmatchStudent(props.row)"
                     >
                       <q-tooltip>unmatch student</q-tooltip>
@@ -293,6 +298,7 @@
                     {{ props.row[col] }}
                     <q-popup-edit
                       v-if="
+                        !API.isReadOnly &&
                         (col !== 'id' || !gradeService.grade.scores[props.row.id]) &&
                         !props.row._unmatched
                       "
@@ -350,6 +356,7 @@
                         } ${gradeService.acknowledgedWhys.value.includes(props.row.student + ':' + props.row.copy + ':' + value.question) ? 'acknowledged' : ''}`"
                       >
                         <router-link
+                          v-if="!API.isReadOnly"
                           :to="{
                             name: 'ScanPreview',
                             params: {
@@ -363,6 +370,7 @@
                         >
                           {{ props.row.questions[qtitle] }}
                         </router-link>
+                        <span v-else>{{ props.row.questions[qtitle] }}</span>
                       </q-td>
                     </template>
                     <template v-else>
@@ -379,7 +387,7 @@
                         } ${gradeService.acknowledgedWhys.value.includes(gradeService.grade.scores[props.row.id]?.student + ':' + gradeService.grade.scores[props.row.id]?.copy + ':' + value.question) ? 'acknowledged' : ''}`"
                       >
                         <router-link
-                          v-if="gradeService.grade.scores[props.row.id]"
+                          v-if="!API.isReadOnly && gradeService.grade.scores[props.row.id]"
                           :to="{
                             name: 'ScanPreview',
                             params: {
@@ -393,6 +401,9 @@
                         >
                           {{ gradeService.grade.scores[props.row.id].questions[qtitle] }}
                         </router-link>
+                        <span v-else>{{
+                          gradeService.grade.scores[props.row.id]?.questions[qtitle]
+                        }}</span>
                       </q-td>
                     </template>
                   </template>
@@ -401,7 +412,12 @@
               <template #bottom-row="props">
                 <q-tr class="border">
                   <q-th>
-                    <q-btn color="negative" @click="gradeService.annotateAll()">Annotate All</q-btn>
+                    <q-btn
+                      color="negative"
+                      :disable="API.isReadOnly"
+                      @click="gradeService.annotateAll()"
+                      >Annotate All</q-btn
+                    >
                   </q-th>
                   <q-th
                     v-for="(col, $index) in studentsFieldFiltered"
@@ -503,7 +519,7 @@ import {
   inject,
   reactive,
   computed,
-  onMounted,
+  watch,
   watchEffect,
   defineAsyncComponent
 } from 'vue';
@@ -705,10 +721,13 @@ export default defineComponent({
       return headers;
     });
 
-    onMounted(() => {
-      // TODO-p2 on params change router check
-      gradeService.loadData();
-    });
+    watch(
+      () => [API.project, API.options.status.archiving],
+      () => {
+        if (API.project && API.options.status.archiving !== '1') gradeService.loadData();
+      },
+      { immediate: true }
+    );
 
     watchEffect(() => {
       if (route.name === 'Grade' && !route.params.tab) {

@@ -285,6 +285,12 @@ const showDebug = ref(false);
 const debugStarted = ref(false);
 const hideToolbar = ref(false);
 const toolbarActive = ref(false);
+watch(
+  () => API.isReadOnly,
+  (readOnly) => {
+    if (readOnly) showPreview.value = true;
+  }
+);
 watch(showDebug, () => {
   if (showDebug.value && !debugStarted.value) {
     debugStarted.value = true;
@@ -292,7 +298,7 @@ watch(showDebug, () => {
 });
 
 const contentChanged = (html: string) => {
-  emit('update:modelValue', html);
+  if (!API.isReadOnly) emit('update:modelValue', html);
 };
 
 function onFocus() {
@@ -312,7 +318,7 @@ function onBlur() {
 }
 
 function enable() {
-  if (!lockingUser.value) {
+  if (!lockingUser.value && !API.isReadOnly) {
     showPreview.value = false;
     hideToolbar.value = false;
   }

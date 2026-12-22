@@ -76,8 +76,12 @@ export const useExamStore = defineStore('exam', () => {
   const API = useApiStore();
   const router = useRouter();
   let ydoc: Y.Doc;
+  function assertWritable() {
+    if (API.isReadOnly) throw new Error('This project is archived and read-only');
+  }
 
   const debouncedUpdateProperties = debounce(() => {
+    if (API.isReadOnly) return;
     getPropertiesFromLatexLayout().forEach((key) => {
       if (!Object.prototype.hasOwnProperty.call(exam.value.properties, key)) {
         updateProperty(key, '');
@@ -86,6 +90,7 @@ export const useExamStore = defineStore('exam', () => {
   }, 1000);
 
   function updateSource(source: string) {
+    assertWritable();
     const ysource = ydoc.getText('source');
     ydoc.transact(() => {
       ysource.delete(0, ysource.length);
@@ -95,10 +100,12 @@ export const useExamStore = defineStore('exam', () => {
   }
 
   function updateProperty(key: string, value: string) {
+    assertWritable();
     ydoc.getMap('properties').set(key, value);
   }
 
   function removeProperty(key: string) {
+    assertWritable();
     ydoc.getMap('properties').delete(key);
   }
 
@@ -118,15 +125,18 @@ export const useExamStore = defineStore('exam', () => {
   }
 
   function addSection(section: Section): number {
+    assertWritable();
     putEntity(ydoc, 'sections', section);
     return exam.value.sections.length;
   }
 
   function updateSection(section: Section, data: any) {
+    assertWritable();
     patchEntity(ydoc, 'sections', section.id, data);
   }
 
   function updateSectionsOrder(sections: Section[]) {
+    assertWritable();
     ydoc.transact(() => {
       sections.forEach((section, index) => {
         if (section.order !== index) {
@@ -137,6 +147,7 @@ export const useExamStore = defineStore('exam', () => {
   }
 
   function removeSection(section: Section): number {
+    assertWritable();
     let index = exam.value.sections.indexOf(section);
     applyChanges(ydoc, [{ op: 'section.delete', id: section.id }]);
     index--;
@@ -155,10 +166,12 @@ export const useExamStore = defineStore('exam', () => {
   }
 
   function saveQuestion(question: Question) {
+    assertWritable();
     putEntity(ydoc, 'questions', question);
   }
 
   function addQuestion(section: Section) {
+    assertWritable();
     //copy type from previous question
     let previous;
     if (section.questions && section.questions.length > 0) {
@@ -178,10 +191,12 @@ export const useExamStore = defineStore('exam', () => {
   }
 
   function updateQuestion(question: Question, data: any) {
+    assertWritable();
     patchEntity(ydoc, 'questions', question.id, data);
   }
 
   function updateQuestionsOrder(section: Section, questions: Question[]) {
+    assertWritable();
     ydoc.transact(() => {
       questions.forEach((question, index) => {
         if (question.order !== index) {
@@ -195,10 +210,12 @@ export const useExamStore = defineStore('exam', () => {
   }
 
   function copyQuestion(section: Section, question: Question) {
+    assertWritable();
     applyChanges(ydoc, [{ op: 'question.duplicate', id: question.id, sectionId: section.id }]);
   }
 
   function importPartialQuestions(section: Section, questions: PartialQuestion[]) {
+    assertWritable();
     const fields = [
       'content',
       'type',
@@ -229,6 +246,7 @@ export const useExamStore = defineStore('exam', () => {
   }
 
   function removeQuestion(question: Question) {
+    assertWritable();
     applyChanges(ydoc, [{ op: 'question.delete', id: question.id }]);
   }
 
@@ -237,6 +255,7 @@ export const useExamStore = defineStore('exam', () => {
   }
 
   function addAnswer(question: Question, order?: number) {
+    assertWritable();
     const answer = createAnswer(question);
     if (order !== undefined) {
       answer.order = order;
@@ -245,14 +264,17 @@ export const useExamStore = defineStore('exam', () => {
   }
 
   function saveAnswer(answer: Answer) {
+    assertWritable();
     putEntity(ydoc, 'answers', answer);
   }
 
   function updateAnswer(answer: Answer, data: any) {
+    assertWritable();
     patchEntity(ydoc, 'answers', answer.id, data);
   }
 
   function removeAnswer(answer: Answer) {
+    assertWritable();
     applyChanges(ydoc, [{ op: 'answer.delete', id: answer.id }]);
   }
 
@@ -266,10 +288,12 @@ export const useExamStore = defineStore('exam', () => {
   }
 
   function addGraphics(graphics: Graphics) {
+    assertWritable();
     ydoc.getMap('graphics').set(graphics.id, new Y.Map(Object.entries(graphics)));
   }
 
   function updateGraphics(graphic: Graphics, data: any) {
+    assertWritable();
     ydoc.transact(() => {
       for (const key in data) {
         (ydoc.getMap('graphics').get(graphic.id) as Y.Map<any>).set(key, data[key]);
@@ -278,6 +302,7 @@ export const useExamStore = defineStore('exam', () => {
   }
 
   function deleteGraphics(graphics: Graphics) {
+    assertWritable();
     if (graphics.name.endsWith('.excalidraw')) {
       graphics.name = graphics.name.replace('.excalidraw', '.pdf');
     }
@@ -291,6 +316,7 @@ export const useExamStore = defineStore('exam', () => {
   const graphicsPreviewVersion = ref(0);
 
   function syncGraphics() {
+    assertWritable();
     API.$http.get(API.URL + '/project/' + API.project + '/graphics/sync').then((r: any) => {
       const ids: string[] = [];
       r.data.forEach((filename: string) => {
@@ -314,10 +340,12 @@ export const useExamStore = defineStore('exam', () => {
   }
 
   function saveCode(code: Code) {
+    assertWritable();
     ydoc.getMap('codes').set(code.id, new Y.Map(Object.entries(code)));
   }
 
   function updateCode(code: Code, data: any) {
+    assertWritable();
     ydoc.transact(() => {
       for (const key in data) {
         (ydoc.getMap('codes').get(code.id) as Y.Map<any>).set(key, data[key]);
@@ -326,6 +354,7 @@ export const useExamStore = defineStore('exam', () => {
   }
 
   function addCode(id: string) {
+    assertWritable();
     const code: Code = {
       id: id,
       border: true,
@@ -383,6 +412,7 @@ export const useExamStore = defineStore('exam', () => {
   }
 
   function importLatex(latex: string) {
+    assertWritable();
     latexToExam(latex);
   }
 
@@ -433,7 +463,8 @@ export const useExamStore = defineStore('exam', () => {
   watch(() => API.project, clearCopySelection);
 
   async function copyTo(name: string) {
-    if (copy.value.busy || !API.yjsSynced || !name || !Object.keys(copy.value.data).length) return;
+    if (copy.value.busy || !API.projectReady || !name || !Object.keys(copy.value.data).length)
+      return;
     const source = API.project;
     const selection = Object.entries(copy.value.data).map(([sectionId, questionIds]) => ({
       sectionId,
@@ -447,7 +478,9 @@ export const useExamStore = defineStore('exam', () => {
           destinationProjectId: name,
           selection,
           requestId: uuidv4(),
-          sourceSnapshot: Array.from(Y.encodeSnapshot(Y.snapshot(ydoc)))
+          ...(API.isReadOnly
+            ? {}
+            : { sourceSnapshot: Array.from(Y.encodeSnapshot(Y.snapshot(ydoc))) })
         }
       };
     }
@@ -512,6 +545,7 @@ export const useExamStore = defineStore('exam', () => {
     }
   }
   function preview() {
+    if (API.isReadOnly) return;
     const data = toLatex();
     data.source = exam.value.source;
     // codes includes inline code materialized by the shared renderer.
@@ -519,6 +553,7 @@ export const useExamStore = defineStore('exam', () => {
   }
 
   function print() {
+    assertWritable();
     const print = () => {
       const data = toLatex();
       data.source = exam.value.source;
@@ -546,10 +581,12 @@ export const useExamStore = defineStore('exam', () => {
   }
 
   function importJSON(json: string | Exam) {
+    assertWritable();
     replaceExam(ydoc, json);
   }
 
   function loadTemplate(name: string) {
+    assertWritable();
     API.loadTemplate(name).then((source: string) => {
       updateSource(source);
     });
@@ -655,15 +692,15 @@ export const useExamStore = defineStore('exam', () => {
 
   const exam = computed<Exam>(() => {
     void revision.value;
-    return ydoc && API.yjsSynced
+    return ydoc && API.projectReady
       ? readExam(ydoc)
       : { sections: [], properties: {}, graphics: {}, codes: {}, source: '' };
   });
 
   watch(
-    () => API.yjsSynced,
+    () => API.projectReady,
     () => {
-      if (!API.yjsSynced) {
+      if (!API.projectReady) {
         sectionIndex.value = {};
         questionIndex.value = {};
         answerIndex.value = {};
@@ -672,7 +709,7 @@ export const useExamStore = defineStore('exam', () => {
         codes.value = {};
         source.value = '';
       }
-      if (API.yjsSynced) {
+      if (API.projectReady) {
         bindYdocToExam(API.getYdoc());
       }
     },
@@ -680,12 +717,15 @@ export const useExamStore = defineStore('exam', () => {
   );
 
   return {
+    readOnly: computed(() => API.isReadOnly),
     undo() {
+      if (API.isReadOnly) return;
       if (undoManager) {
         undoManager.undo();
       }
     },
     redo() {
+      if (API.isReadOnly) return;
       if (undoManager) {
         undoManager.redo();
       }

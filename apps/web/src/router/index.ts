@@ -26,10 +26,13 @@ router.beforeEach(async (to) => {
   // if is a project url, check/load project
   const API = useApiStore();
   if (to.params.project) {
-    if (to.name === 'ArchivedProject') { API.unloadProject(); API.project = ''; return; }
-    const response = await API.$http.get(`${API.URL}/project/${encodeURIComponent(String(to.params.project))}/options`);
-    if ((response.data as any).status?.archived) return {name: 'ArchivedProject', params: {project: to.params.project}};
-    API.loadProject(to.params.project as string);
+    const response = await API.$http.get(
+      `${API.URL}/project/${encodeURIComponent(String(to.params.project))}/options`
+    );
+    const readOnly = response.data.status?.archived || response.data.status?.archiving === '1';
+    if (readOnly && ['Scan', 'ScanPreview', 'History'].includes(String(to.name)))
+      return { name: 'Grade', params: { project: to.params.project } };
+    API.loadProject(to.params.project as string, response.data);
     API.setAwarenessLocation([String(to.name)]);
   } else {
     API.unloadProject();

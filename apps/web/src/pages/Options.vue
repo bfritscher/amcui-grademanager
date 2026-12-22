@@ -5,6 +5,7 @@
       <McpProjectAccess :project-id="API.project" />
     </div>
     <q-select
+      :disable="API.isReadOnly"
       :model-value="API.options.users"
       placeholder="add username"
       use-input
@@ -18,11 +19,19 @@
     />
     <h2 class="text-h5">Raw exports</h2>
     <div>
-      <q-btn color="primary" class="q-mr-lg" @click="downloadFromUrl(API.downloadURL())"
+      <q-btn
+        color="primary"
+        class="q-mr-lg"
+        :disable="API.isReadOnly"
+        @click="downloadFromUrl(API.downloadURL())"
         >Download&nbsp;<small>project.zip</small>
       </q-btn>
 
-      <q-btn color="primary" class="q-mr-lg" @click="downloadFromUrl(API.downloadODSURL())"
+      <q-btn
+        color="primary"
+        class="q-mr-lg"
+        :disable="API.isReadOnly"
+        @click="downloadFromUrl(API.downloadODSURL())"
         >Download&nbsp;<small>export.ods</small>
       </q-btn>
 
@@ -36,11 +45,13 @@
     <h3 class="text-h6">Print</h3>
     <q-input
       v-model="API.options.options.nombre_copies"
+      :disable="API.isReadOnly"
       label="Nb of copies"
       type="number"
       @blur="saveOptions()"
     />
     <q-checkbox
+      :disable="API.isReadOnly"
       label="Print answersheet in separate file."
       true-value="1"
       false-value="0"
@@ -53,6 +64,7 @@
     <p>
       Threshold: {{ Math.round(parseFloat(API.options.options.seuil) * 100) }}% black filled
       <q-slider
+        :disable="API.isReadOnly"
         label-always
         :step="0.05"
         :min="0"
@@ -78,6 +90,7 @@
     <h3 class="text-h6">Annotation</h3>
     <q-input
       v-model="API.options.options.modele_regroupement"
+      :disable="API.isReadOnly"
       label="Annotation filename pattern"
       @blur="saveOptions()"
     ></q-input>
@@ -89,13 +102,19 @@
 
     <div>
       Click to add:
-      <q-chip v-for="field in fields" :key="field" clickable @click="addColToFileName(field)">{{
-        field
-      }}</q-chip>
+      <q-chip
+        v-for="field in fields"
+        :key="field"
+        :disable="API.isReadOnly"
+        clickable
+        @click="addColToFileName(field)"
+        >{{ field }}</q-chip
+      >
     </div>
 
     <q-input
       v-model="API.options.options.verdict"
+      :disable="API.isReadOnly"
       label="Annotation"
       type="textarea"
       @blur="saveOptions()"
@@ -170,30 +189,61 @@
         v-for="(value, key) in API.options.options"
         :key="key"
         v-model="API.options.options[key]"
+        :disable="API.isReadOnly"
         :label="String(key)"
         :type="['verdict', 'email_text'].includes(String(key)) ? 'textarea' : 'text'"
         @blur="saveOptions()"
       />
     </div>
 
+    <project-archive-control :key="API.project" />
+
     <h2 class="text-h5">Advanced</h2>
     <p>
-      <q-btn class="q-mr-lg" color="primary" @click="downloadFromUrl(API.scoringURL())"
+      <q-btn
+        class="q-mr-lg"
+        color="primary"
+        :disable="API.isReadOnly"
+        @click="downloadFromUrl(API.scoringURL())"
         >Scoring&nbsp;<small>(force redo)</small>
       </q-btn>
-      <q-btn class="q-mr-lg" color="primary" @click="downloadFromUrl(API.markURL())"
+      <q-btn
+        class="q-mr-lg"
+        color="primary"
+        :disable="API.isReadOnly"
+        @click="downloadFromUrl(API.markURL())"
         >Marking&nbsp;<small>(force redo)</small>
       </q-btn>
-      <q-btn color="warning" class="q-mr-lg" @click="downloadFromUrl(API.resetLockURL())"
+      <q-btn
+        color="warning"
+        class="q-mr-lg"
+        :disable="API.isReadOnly"
+        @click="downloadFromUrl(API.resetLockURL())"
         >Reset&nbsp;<small>project's server locks</small>
       </q-btn>
-      <q-btn class="q-mr-lg" color="primary" @click="downloadFromUrl(API.dbVersionsURL())"
+      <q-btn
+        class="q-mr-lg"
+        color="primary"
+        :disable="API.isReadOnly"
+        @click="downloadFromUrl(API.dbVersionsURL())"
         >DB versions
       </q-btn>
-      <q-btn class="q-mr-lg" color="primary" @click="renameProject()">Rename project </q-btn>
-      <q-btn color="negative" @click="deleteProject()">Delete project! </q-btn>
+      <q-btn
+        class="q-mr-lg"
+        color="primary"
+        :disable="API.options.status.archiving === '1'"
+        @click="renameProject()"
+        >Rename project
+      </q-btn>
+      <q-btn
+        color="negative"
+        :disable="API.options.status.archiving === '1'"
+        @click="deleteProject()"
+        >Delete project!
+      </q-btn>
     </p>
     <q-uploader
+      :disable="API.isReadOnly"
       class="q-mr-lg"
       accept=".zip"
       auto-upload
@@ -209,6 +259,7 @@
 import { defineComponent, ref, onMounted } from 'vue';
 import { useQuasar } from 'quasar';
 import { useRouter } from 'vue-router';
+import ProjectArchiveControl from '@/components/Options/ProjectArchiveControl.vue';
 import AnnotationMarks from '../components/Options/AnnotationMarks.vue';
 import McpProjectAccess from '@/components/McpProjectAccess.vue';
 import { useApiStore } from '@/stores/api';
@@ -218,6 +269,7 @@ export default defineComponent({
   name: 'Options',
   components: {
     AnnotationMarks,
+    ProjectArchiveControl,
     McpProjectAccess
   },
   setup() {

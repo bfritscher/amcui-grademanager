@@ -28,6 +28,7 @@
         placeholder="Type"
         dense
         :options="['SINGLE', 'MULTIPLE', 'OPEN']"
+        :disable="examService.readOnly"
         @update:model-value="examService.updateQuestion(question, { type: $event })"
       />
 
@@ -37,11 +38,13 @@
         placeholder="Layout"
         dense
         :options="['VERTICAL', 'HORIZONTAL']"
+        :disable="examService.readOnly"
         @update:model-value="examService.updateQuestion(question, { layout: $event })"
       />
       <q-checkbox
         v-if="question.type == 'SINGLE' || question.type == 'MULTIPLE'"
         :model-value="question.ordered"
+        :disable="examService.readOnly"
         @update:model-value="examService.updateQuestion(question, { ordered: $event })"
         >Ordered</q-checkbox
       >
@@ -58,11 +61,13 @@
           { label: '2 columns', value: 2 },
           { label: '3 columns', value: 3 }
         ]"
+        :disable="examService.readOnly"
         @update:model-value="examService.updateQuestion(question, { columns: $event })"
       />
       <q-checkbox
         v-if="question.type == 'SINGLE' || question.type == 'MULTIPLE'"
         :model-value="question.boxedAnswers"
+        :disable="examService.readOnly"
         @update:model-value="examService.updateQuestion(question, { boxedAnswers: $event })"
         ><q-tooltip>use AMCBoxedAnswers</q-tooltip> Boxed</q-checkbox
       >
@@ -86,18 +91,21 @@
         icon="sym_o_help"
         href="https://www.auto-multiple-choice.net/auto-multiple-choice.en/graphical-interface.shtml#bareme"
         target="_blank"
+        :disable="examService.readOnly"
       />
 
       <q-checkbox
         v-if="question.type == 'OPEN'"
         :model-value="question.dots"
         aria-label="Dots"
+        :disable="examService.readOnly"
         @update:model-value="examService.updateQuestion(question, { dots: $event })"
         >Dots</q-checkbox
       >
       <q-checkbox
         v-if="question.type == 'OPEN'"
         :model-value="question.lineup"
+        :disable="examService.readOnly"
         @update:model-value="examService.updateQuestion(question, { lineup: $event })"
       >
         <q-tooltip>
@@ -115,6 +123,7 @@
         :min="0"
         label="lines"
         dense
+        :disable="examService.readOnly"
         @update:model-value="
           examService.updateQuestion(question, { lines: parseInt(String($event), 10) })
         "
@@ -126,6 +135,7 @@
         :min="1"
         label="Points"
         dense
+        :disable="examService.readOnly"
         @update:model-value="
           examService.updateQuestion(question, { points: parseInt(String($event), 10) })
         "
@@ -136,6 +146,7 @@
         icon="sym_o_content_copy"
         color="primary"
         padding="sm"
+        :disable="examService.readOnly"
         @click="examService.copyQuestion(section, question)"
       >
         <q-tooltip>copy question</q-tooltip>
@@ -147,6 +158,7 @@
         color="negative"
         aria-label="delete question"
         padding="sm"
+        :disable="examService.readOnly"
         @click="examService.removeQuestion(question)"
       >
         <q-tooltip> delete question </q-tooltip>
@@ -184,6 +196,7 @@
         aria-label="add new answer"
         flat
         color="primary"
+        :disable="examService.readOnly"
         @click="examService.addAnswer(question)"
         >Add Answer</q-btn
       >
@@ -305,12 +318,11 @@ export default defineComponent({
       questionIsNoneCorrect,
       examService,
       intersectionOptions: {
-        handler(entry: IntersectionObserverEntry | undefined): boolean {
+        handler(entry: IntersectionObserverEntry | undefined): void {
           if (entry && entry.isIntersecting) {
             examService.currentQuestion = props.question;
             API.addAwarenessLocation(props.question.id, /(q.+[^_])/g);
           }
-          return true;
         },
         cfg: {
           threshold: [0.5]

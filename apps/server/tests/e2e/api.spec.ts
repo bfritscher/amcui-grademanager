@@ -3,7 +3,7 @@ import 'jest-extended';
 import * as options from './fixtures/options.json';
 import * as previewJSON from './fixtures/preview.json';
 import AdmZip from 'adm-zip';
-import pdf from 'pdf-page-counter';
+import {PDFDocument} from 'pdf-lib';
 import {io, Socket} from 'socket.io-client';
 
 process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
@@ -473,7 +473,7 @@ describe('Project AMC Edit', () => {
       .set('Authorization', `Bearer ${token}`)
       .responseType('blob')
       .expect(200);
-    expect((await pdf(res.body)).numpages).toBe(6);
+    expect((await PDFDocument.load(res.body)).getPageCount()).toBe(6);
   }, 35000);
 
   it('can generate a print', async () => {
@@ -493,7 +493,7 @@ describe('Project AMC Edit', () => {
       .set('Authorization', `Bearer ${token}`)
       .responseType('blob')
       .expect(200);
-    expect((await pdf(res.body)).numpages).toBe(6);
+    expect((await PDFDocument.load(res.body)).getPageCount()).toBe(6);
   }, 35000);
 
   it('should get print as a zip', async () => {
@@ -786,7 +786,7 @@ describe('Project AMC Grade', () => {
       .set('Authorization', `Bearer ${token}`)
       .responseType('blob')
       .expect(200);
-    expect((await pdf(res.body)).numpages).toBe(1);
+    expect((await PDFDocument.load(res.body)).getPageCount()).toBe(1);
   }, 35000);
 
   it('should get annotate as a zip', async () => {

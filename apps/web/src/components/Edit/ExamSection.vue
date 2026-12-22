@@ -59,6 +59,7 @@
                 color="primary"
                 aria-label="add section"
                 label="Add Section"
+                :disable="examStore.readOnly"
                 @click="addSection()"
               />
             </div>
@@ -76,16 +77,18 @@
                   { label: 'Level 2', value: 1 },
                   { label: 'Level 3', value: 2 }
                 ]"
+                :disable="examStore.readOnly"
                 @update:model-value="examStore.updateSection(section, { level: $event })"
               />
               <q-checkbox
                 :model-value="section.isNumbered"
-                :disable="section.isSectionTitleVisibleOnAMC"
+                :disable="examStore.readOnly || section.isSectionTitleVisibleOnAMC"
                 @update:model-value="examStore.updateSection(section, { isNumbered: $event })"
                 >Show number</q-checkbox
               >
               <q-checkbox
                 :model-value="section.isSectionTitleVisibleOnAMC"
+                :disable="examStore.readOnly"
                 @update:model-value="
                   examStore.updateSection(section, {
                     isSectionTitleVisibleOnAMC: $event,
@@ -96,6 +99,7 @@
               >
               <q-checkbox
                 :model-value="section.shuffle"
+                :disable="examStore.readOnly"
                 @update:model-value="examStore.updateSection(section, { shuffle: $event })"
                 >Shuffle</q-checkbox
               >
@@ -110,10 +114,12 @@
                   { label: 'One column', value: 1 },
                   { label: 'Two columns', value: 2 }
                 ]"
+                :disable="examStore.readOnly"
                 @update:model-value="examStore.updateSection(section, { columns: $event })"
               />
               <q-checkbox
                 :model-value="section.pageBreakBefore"
+                :disable="examStore.readOnly"
                 @update:model-value="examStore.updateSection(section, { pageBreakBefore: $event })"
                 >Page break before</q-checkbox
               >
@@ -124,6 +130,7 @@
                 color="negative"
                 icon="sym_o_delete_forever"
                 padding="sm"
+                :disable="examStore.readOnly"
                 @click="removeSection()"
               />
             </q-toolbar>
@@ -149,11 +156,17 @@
               aria-label="add new question"
               flat
               color="primary"
+              :disable="examStore.readOnly"
               @click="examStore.addQuestion(section)"
               >Add Question</q-btn
             >
             <q-space />
-            <q-btn aria-label="import questions" flat color="primary" @click="showImportDialog"
+            <q-btn
+              aria-label="import questions"
+              flat
+              color="primary"
+              :disable="examStore.readOnly"
+              @click="showImportDialog"
               >Import Questions</q-btn
             >
           </q-toolbar>

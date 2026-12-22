@@ -2,7 +2,9 @@
   <div class="answer row items-stretch q-mb-lg no-wrap">
     <div
       class="q-pa-md row items-center cursor-pointer"
-      @click="examService.updateAnswer(answer, { correct: !answer.correct })"
+      @click="
+        !examService.readOnly && examService.updateAnswer(answer, { correct: !answer.correct })
+      "
     >
       <q-btn
         flat
@@ -12,7 +14,7 @@
         class="answer-toggle text-white"
         :class="answer.correct ? 'bg-green-8' : 'bg-red'"
         :icon="answer.correct ? 'sym_o_check' : 'sym_o_close'"
-        :disable="isNone"
+        :disable="examService.readOnly || isNone"
         :aria-label="answer.correct ? 'correct' : 'incorrect'"
       />
     </div>
@@ -40,7 +42,7 @@
       no-caps
       :label="answer.scoring || 'Pts'"
       aria-label="custom scoring"
-      :disable="isNone"
+      :disable="examService.readOnly || isNone"
       @click="openScoringDialog"
     >
       <q-tooltip> Custom Score </q-tooltip>
@@ -51,7 +53,7 @@
       icon="sym_o_delete_forever"
       aria-label="delete answer"
       class="q-ma-sm"
-      :disable="isNone"
+      :disable="examService.readOnly || isNone"
       @click="examService.removeAnswer(answer)"
     />
     <q-dialog v-model="scoringDialog" persistent>
@@ -67,13 +69,20 @@
             label="Points"
             dense
             autofocus
+            :disable="examService.readOnly"
             @keyup.enter="saveScoringAndClose"
           />
         </q-card-section>
 
         <q-card-actions align="right">
-          <q-btn v-close-popup flat label="Cancel" />
-          <q-btn flat label="Save" color="primary" @click="saveScoringAndClose" />
+          <q-btn v-close-popup flat label="Cancel" :disable="examService.readOnly" />
+          <q-btn
+            flat
+            label="Save"
+            color="primary"
+            :disable="examService.readOnly"
+            @click="saveScoringAndClose"
+          />
         </q-card-actions>
       </q-card>
     </q-dialog>

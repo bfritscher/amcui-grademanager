@@ -74,6 +74,8 @@ import {
   projectCopyHandler,
 } from './projectCreation.js';
 import {AdminService} from './admin/service.js';
+import {diskWork} from './admin/worker.js';
+import {readArchive, renameArchive} from './admin/disk.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -218,7 +220,10 @@ const documents = new ExamDocuments(
   },
   60_000,
   30_000,
-  async (project) => (await lifecycle.state(project)) !== 'archived',
+  async (project) =>
+    !(await fs.pathExists(
+      projectPath(PROJECTS_FOLDER, project, 'archive.json'),
+    )),
 );
 const administration = new AdminService(
   adminStore,
@@ -231,6 +236,14 @@ const administration = new AdminService(
   },
   withGit,
 );
+lifecycle.onChange((project) => {
+  void lifecycle
+    .status(project)
+    .then((status) => {
+      ws.to(project + '-notifications').emit('update:status', status);
+    })
+    .catch(() => {});
+});
 
 httpServer.on('upgrade', async (request, socket, head) => {
   // You may check auth of request here..
@@ -569,7 +582,7 @@ app.use((req, res, next) => {
       res.statusCode < 400
     ) {
       void accounts.activity(req.user.username, 'human').catch(() => {});
-      const project = req.path.split('/')[2];
+      const project = res.locals.renamedProject || req.path.split('/')[2];
       if (!['list', 'recent', 'create'].includes(project))
         void redisClient
           .HSET(
@@ -658,10 +671,15 @@ function database(
   ) => void,
 ): void {
   const project = req.params.project;
+  const release = lifecycle.begin(project);
   const db = new sqlite3.Database(
     PROJECTS_FOLDER + '/' + project + '/data/capture.sqlite',
+    res.locals.projectReadOnly
+      ? sqlite3.OPEN_READONLY
+      : sqlite3.OPEN_READWRITE | sqlite3.OPEN_CREATE,
     (err) => {
       if (err) {
+        release();
         console.log(err);
         res.status(500).end(JSON.stringify(err));
         return;
@@ -670,6 +688,7 @@ function database(
       // Open SQLite handles prevent project renames on Windows bind mounts.
       const closeDatabase = () =>
         db.close((error) => {
+          release();
           if (error) console.log(error);
         });
       if (res.destroyed) {
@@ -1518,9 +1537,7 @@ app.get(
       roles
         .filter((role) => role !== 'admin')
         .map(async (role) => {
-          const status = await redisClient.HGETALL(
-            'project:' + role + ':status',
-          );
+          const status = await lifecycle.status(role);
           const users = await acl.roleUsers(role);
           return {
             project: role,
@@ -1608,9 +1625,7 @@ app.post('/project/create', projectCreationHandler(projectCreator));
 app.get('/project/:project/options', aclProject, (req, res) => {
   projectOptions(req.params.project, async (_err, result) => {
     const users = await acl.roleUsers(req.params.project);
-    const status = await redisClient.HGETALL(
-      'project:' + req.params.project + ':status',
-    );
+    const status = await lifecycle.status(req.params.project);
     res.json({
       options: result ? result.project : {},
       users: users,
@@ -1749,22 +1764,23 @@ app.post('/project/:project/remove', aclProject, async (req, res) => {
 
 app.post('/project/:project/rename', aclProject, (req, res, next) => {
   const project = req.params.project;
-  const newProject = slug(req.body.name);
-  if (newProject.length === 0 || newProject.indexOf('.') === 0) {
-    return res.sendStatus(404);
+  let destination;
+  try {
+    destination = projectCreator.resolveName(req.body.name);
+  } catch {
+    return res.sendStatus(400);
   }
-  //check that destination does not exists
-
-  const newPath = PROJECTS_FOLDER + '/' + newProject;
-  if (fs.existsSync(newPath)) {
-    return res.sendStatus(403);
-  }
-
-  documents
-    .rename(project, newProject, () =>
-      fs.rename(PROJECTS_FOLDER + '/' + project, newPath),
-    )
-    .then(async () => {
+  const {project: newProject, root: newPath} = destination;
+  adminStore
+    .lock('project:' + project, async () => {
+      if (fs.existsSync(newPath)) return res.sendStatus(403);
+      if (res.locals.projectReadOnly) {
+        await renameArchive(PROJECTS_FOLDER, project, newProject);
+      } else {
+        await documents.rename(project, newProject, () =>
+          fs.rename(PROJECTS_FOLDER + '/' + project, newPath),
+        );
+      }
       if ((await redisClient.EXISTS('exam:' + project)) > 0) {
         await redisClient.RENAMENX('exam:' + project, 'exam:' + newProject);
       }
@@ -1780,16 +1796,21 @@ app.post('/project/:project/rename', aclProject, (req, res, next) => {
       const keys = await redisClient.KEYS('project:' + project + ':*');
       await Promise.all(
         keys.map(async (key) => {
-          const entries = key.split(':');
-          await redisClient.RENAMENX(
+          await redisClient.RENAME(
             key,
-            'project:' + newProject + ':' + entries[2],
+            key.replace(
+              'project:' + project + ':',
+              'project:' + newProject + ':',
+            ),
           );
         }),
       );
       await acl.removeAllow(project, '/project/' + project, 'admin');
       await acl.removeRole(project);
       await acl.removeResource(project);
+      await redisClient.SREM('amcui:admin:projects', project);
+      await administration.measure(newProject);
+      res.locals.renamedProject = newProject;
       res.send(newProject);
     })
     .catch(next);
@@ -2950,7 +2971,7 @@ app.get('/project/:project/scores', aclProject, async (req, res) => {
     'project:' + req.params.project + ':status',
     ['scanned', 'marked'],
   );
-  if (results[0] > results[1]) {
+  if (!res.locals.projectReadOnly && results[0] > results[1]) {
     calculateMarks(req.params.project, getScores);
   } else {
     getScores();
@@ -3209,108 +3230,67 @@ REPORT_ANONYMIZED_PDF       => 4,
   });
 });
 
-app.get('/project/:project/zip/annotate', aclProject, (req, res) => {
-  const zip = new ZipArchive();
-  res.on('close', function () {
-    return res.end();
-  });
-  res.attachment(req.params.project + '_annotate.zip');
-  zip.pipe(res);
-  zip.directory(
-    PROJECTS_FOLDER + '/' + req.params.project + '/cr/corrections/pdf',
-    'annotate',
-  );
-  zip.file(APP_FOLDER + '/assets/extractFirstPage.bat', {
-    name: 'extractFirstPage.bat.txt',
-  });
-  zip.file(APP_FOLDER + '/assets/print.bat', {name: 'print.bat.txt'});
-  zip.finalize();
-});
-
-function mergePdfs(
-  project: string,
-  correctionsFolder: string,
-  destinationFile: string,
-) {
-  const params = [
-    '-c',
-    `find ${correctionsFolder} -type f -name '*.pdf' -print0 | sort -z | xargs -0 gs -q -dBATCH -dNOPAUSE -dSAFER -sDEVICE=pdfwrite -sOUTPUTFILE=${destinationFile}`,
-  ];
-  const cwd = `${PROJECTS_FOLDER}/${project}/cr/corrections`;
-  return new Promise((resolve, reject) => {
-    const ps = childProcess.spawn('sh', params, {cwd});
-
-    ps.on('close', (code: number) => {
-      if (code !== 0) {
-        reject(`mergepdf process exited with code ${code}`);
-      } else {
-        resolve(destinationFile);
-      }
-    });
-  });
-}
-
 app.get(
-  '/project/:project/merged/all',
+  '/project/:project/annotated/:student/:copy',
   aclProject,
-  async (req: express.Request, res: express.Response) => {
-    try {
-      await mergePdfs(req.params.project, 'pdf', 'combined_all.pdf');
-      res.sendFile(
-        `${PROJECTS_FOLDER}/${req.params.project}/cr/corrections/combined_all.pdf`,
-      );
-    } catch (err) {
-      console.log(err);
-      res.sendStatus(500);
+  asyncHandler(async (req, res) => {
+    const metadata = await readArchive(PROJECTS_FOLDER, req.params.project);
+    const item = metadata?.copies.find(
+      (copy) =>
+        String(copy.student) === req.params.student &&
+        String(copy.copy) === req.params.copy,
+    );
+    if (!item) {
+      res.sendStatus(404);
+      return;
     }
-  },
+    res.sendFile(
+      projectPath(PROJECTS_FOLDER, req.params.project, item.filename),
+    );
+  }),
 );
 
-function extractFirstPage(project: string) {
-  const params = [
-    '-c',
-    `for file in *.pdf; do gs -dBATCH -dNOPAUSE -dSAFER -sDEVICE=pdfwrite -dFirstPage=1 -dLastPage=1 -sOutputFile="../pdf_firstpage/$file" "$file"; done`,
-  ];
-  const cwd = `${PROJECTS_FOLDER}/${project}/cr/corrections/pdf`;
-  return new Promise((resolve, reject) => {
-    const ps = childProcess.spawn('sh', params, {cwd});
-
-    ps.on('close', (code: number) => {
-      if (code !== 0) {
-        reject(`extractpdf process exited with code ${code}`);
-      } else {
-        resolve('done');
-      }
+app.get(
+  '/project/:project/zip/annotate',
+  aclProject,
+  asyncHandler(async (req, res) => {
+    const zip = new ZipArchive();
+    res.on('close', function () {
+      return res.end();
     });
-  });
-}
+    res.attachment(req.params.project + '_annotate.zip');
+    zip.pipe(res);
+    zip.directory(
+      projectPath(
+        PROJECTS_FOLDER,
+        req.params.project,
+        (await readArchive(PROJECTS_FOLDER, req.params.project))
+          ?.correctionsDirectory || 'cr/corrections/pdf',
+      ),
+      'annotate',
+    );
+    zip.file(APP_FOLDER + '/assets/extractFirstPage.bat', {
+      name: 'extractFirstPage.bat.txt',
+    });
+    zip.file(APP_FOLDER + '/assets/print.bat', {name: 'print.bat.txt'});
+    zip.finalize();
+  }),
+);
 
 app.get(
-  '/project/:project/merged/firstpage',
+  '/project/:project/merged/:mode(all|firstpage)',
   aclProject,
-  async (req: express.Request, res: express.Response) => {
-    try {
-      fs.rmSync(
-        `${PROJECTS_FOLDER}/${req.params.project}/cr/corrections/pdf_firstpage`,
-        {recursive: true, force: true},
-      );
-      fs.mkdirSync(
-        `${PROJECTS_FOLDER}/${req.params.project}/cr/corrections/pdf_firstpage`,
-      );
-      await extractFirstPage(req.params.project);
-      await mergePdfs(
-        req.params.project,
-        'pdf_firstpage',
-        'combined_firstpage.pdf',
-      );
-      res.sendFile(
-        `${PROJECTS_FOLDER}/${req.params.project}/cr/corrections/combined_firstpage.pdf`,
-      );
-    } catch (err) {
-      console.log(err);
-      res.sendStatus(500);
-    }
-  },
+  asyncHandler(async (req, res) => {
+    const bytes = await diskWork<Uint8Array>({
+      kind: 'mergePdfs',
+      root: PROJECTS_FOLDER,
+      project: req.params.project,
+      firstPageOnly: req.params.mode === 'firstpage',
+    });
+    res
+      .type('application/pdf')
+      .send(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength));
+  }),
 );
 
 /*

@@ -18,6 +18,7 @@
     <q-input
       v-bind="forwardAttrs"
       :disable="!!lockingUser"
+      :readonly="API.isReadOnly"
       @focus="API.addAwarenessLocation($attrs.id as string)"
       @blur="API.removeAwarenessLocation($attrs.id as string)"
     >

@@ -28,10 +28,11 @@ import {AdminJobs} from '../src/admin/jobs.js';
 import {AdminService} from '../src/admin/service.js';
 import {ProjectLifecycle} from '../src/admin/lifecycle.js';
 import {
-  makeResults,
   prepareArchive,
   cleanupArchive,
+  mergeCorrectedPdfs,
   verifyArchive,
+  renameArchive,
   measureProject,
 } from '../src/admin/disk.js';
 
@@ -45,16 +46,6 @@ async function temporary() {
   roots.push(root);
   return root;
 }
-const score = {
-  student: 1,
-  copy: 0,
-  question: 1,
-  score: 8,
-  max: 10,
-  title: 'Q1',
-  id: '123',
-  why: '',
-};
 const options = {
   note_min: '1',
   note_max: '6',
@@ -64,49 +55,6 @@ const options = {
 };
 const csv = 'id,name,Total,Grade,FinalGrade\n123,Alice,8,5,5\n';
 
-it('snapshots displayed grades, imported values, question scores and unmatched copies without evaluation on read', () => {
-  const result = makeResults(
-    csv.replace('FinalGrade', 'Bonus,FinalGrade').replace('8,5,5', '8,5,1,6'),
-    [score, {...score, student: 2, copy: 1, id: null}],
-    [],
-    {...options, final_grade_formula: 'row.Grade + row.Bonus'},
-  );
-  expect(result.rows[0]).toMatchObject({
-    id: '123',
-    Total: 8,
-    Grade: 5,
-    FinalGrade: 6,
-    Bonus: 1,
-    questions: {Q1: 8},
-  });
-  expect(result.rows[1]).toMatchObject({
-    _copy: '2:1',
-    _unmatched: true,
-    Total: 8,
-  });
-  expect(JSON.parse(JSON.stringify(result))).toEqual(result);
-});
-it.each([
-  ['stale grade', csv.replace('8,5,5', '8,4,4'), [score], options],
-  [
-    'unsafe formula',
-    csv,
-    [score],
-    {...options, final_grade_formula: 'globalThis.process.exit()'},
-  ],
-  ['duplicate identifiers', csv + '123,Bob,8,5,5\n', [score], options],
-  ['two copies for one student', csv, [score, {...score, copy: 1}], options],
-  ['missing score', csv, [], options],
-])('rejects %s before archival deletion', (_name, input, scores, settings) => {
-  expect(() =>
-    makeResults(
-      input as string,
-      scores as any[],
-      [],
-      settings as typeof options,
-    ),
-  ).toThrow();
-});
 it('validates registration password byte length and normalizes identity fields', () => {
   expect(
     registrationSchema.parse({
@@ -129,17 +77,6 @@ it('validates registration password byte length and normalizes identity fields',
     }).success,
   ).toBe(false);
 });
-it('preserves leading zero student identifiers in the snapshot', () => {
-  expect(
-    makeResults(
-      csv.replace('123', '00123'),
-      [{...score, id: '00123'}],
-      [],
-      options,
-    ).rows[0].id,
-  ).toBe('00123');
-});
-
 async function archiveFixture() {
   const root = await temporary();
   const folder = path.join(root, 'exam');
@@ -163,14 +100,14 @@ async function archiveFixture() {
   );
   const schemas: Record<string, string> = {
     capture:
-      'CREATE TABLE capture_page(student INTEGER,page INTEGER,copy INTEGER,src TEXT,timestamp_auto INTEGER,timestamp_manual INTEGER,timestamp_annotate INTEGER); INSERT INTO capture_page VALUES(1,1,0,"%PROJET/scans/a.png",10,10,20); CREATE TABLE capture_failed(filename TEXT); CREATE TABLE capture_zone(imagedata BLOB); INSERT INTO capture_zone VALUES(zeroblob(2000000));',
+      'CREATE TABLE capture_page(student INTEGER,page INTEGER,copy INTEGER,src TEXT,timestamp_auto INTEGER,timestamp_manual INTEGER,timestamp_annotate INTEGER); INSERT INTO capture_page VALUES(1,1,0,"%PROJET/scans/a.png",10,10,0); CREATE TABLE capture_variables(name TEXT UNIQUE,value TEXT); INSERT INTO capture_variables VALUES("annotate_source_change","15"); CREATE TABLE capture_failed(filename TEXT); CREATE TABLE capture_zone(imagedata BLOB); INSERT INTO capture_zone VALUES(zeroblob(2000000));',
     scoring:
       'CREATE TABLE scoring_score(student INTEGER,copy INTEGER,question INTEGER,score REAL,max REAL,why TEXT); INSERT INTO scoring_score VALUES(1,0,1,8,10,""); CREATE TABLE scoring_title(question INTEGER,title TEXT); INSERT INTO scoring_title VALUES(1,"Q1"); CREATE TABLE scoring_question(student INTEGER,question INTEGER,indicative INTEGER); INSERT INTO scoring_question VALUES(1,1,0);',
     association:
       'CREATE TABLE association_association(student INTEGER,copy INTEGER,manual TEXT,auto TEXT); INSERT INTO association_association VALUES(1,0,NULL,"123");',
     layout: 'CREATE TABLE layout_page(student INTEGER);',
     report:
-      'CREATE TABLE report_student(student INTEGER,copy INTEGER,file TEXT,type INTEGER); INSERT INTO report_student VALUES(1,0,"alice.pdf",1); CREATE TABLE report_directory(type INTEGER,directory TEXT); INSERT INTO report_directory VALUES(1,"cr/corrections/pdf");',
+      'CREATE TABLE report_student(student INTEGER,copy INTEGER,file TEXT,type INTEGER,timestamp INTEGER); INSERT INTO report_student VALUES(1,0,"alice.pdf",1,20); CREATE TABLE report_directory(type INTEGER,directory TEXT); INSERT INTO report_directory VALUES(1,"cr/corrections/pdf");',
   };
   for (const [name, sql] of Object.entries(schemas)) {
     const db = new DatabaseSync(path.join(folder, 'data', name + '.sqlite'), {
@@ -181,7 +118,7 @@ async function archiveFixture() {
   }
   const pdf = await PDFDocument.create();
   pdf.addPage();
-  await fs.writeFile(path.join(folder, 'out/sujet.pdf'), await pdf.save());
+  await fs.writeFile(path.join(folder, 'sujet.pdf'), await pdf.save());
   await fs.writeFile(
     path.join(folder, 'cr/corrections/pdf/alice.pdf'),
     await pdf.save(),
@@ -199,18 +136,18 @@ async function archiveFixture() {
   doc.destroy();
   return {root, folder, exam};
 }
-it('publishes independently readable PDFs and grades before deleting scans, Git and BLOB-bearing databases', async () => {
+it('preserves normal project data and PDFs while reclaiming scans, Git and image BLOBs', async () => {
   const {root, folder, exam} = await archiveFixture();
   const manifest = await prepareArchive(root, 'exam', exam, 'admin');
   expect(manifest.copies).toEqual([
-    {student: 1, copy: 0, firstPage: 1, pages: 1, id: '123'},
+    {student: 1, copy: 0, filename: 'cr/corrections/pdf/alice.pdf'},
   ]);
   expect(await fs.pathExists(path.join(folder, 'data/capture.sqlite'))).toBe(
     true,
   );
   const result = await cleanupArchive(root, 'exam');
   expect(result.bytesBefore - result.bytesAfter).toBeGreaterThan(1_000_000);
-  for (const name of ['data', 'scans', 'cr', '.git', 'out'])
+  for (const name of ['scans', '.git', 'out'])
     expect(await fs.pathExists(path.join(folder, name))).toBe(false);
   expect(
     await fs.pathExists(path.join(folder, 'src/graphics/retained.png')),
@@ -218,14 +155,230 @@ it('publishes independently readable PDFs and grades before deleting scans, Git 
   expect(await fs.pathExists(path.join(folder, 'custom-source.sty'))).toBe(
     true,
   );
+  expect(await fs.readFile(path.join(folder, 'students.csv'), 'utf8')).toBe(
+    csv,
+  );
+  for (const name of ['capture', 'scoring', 'association', 'layout', 'report'])
+    expect(
+      await fs.pathExists(path.join(folder, 'data', name + '.sqlite')),
+    ).toBe(true);
+  const capture = new DatabaseSync(path.join(folder, 'data/capture.sqlite'));
   expect(
-    (await fs.readJson(path.join(folder, '.archive/results.json'))).rows[0]
-      .FinalGrade,
-  ).toBe(5);
-  expect(await verifyArchive(root, 'exam')).toEqual(manifest);
+    capture.prepare('SELECT length(imagedata) bytes FROM capture_zone').get()
+      ?.bytes,
+  ).toBe(0);
+  expect(
+    capture.prepare('SELECT student,page,copy FROM capture_page').get(),
+  ).toMatchObject({student: 1, page: 1, copy: 0});
+  capture.close();
+  expect(
+    manifest.files.some(({filename}) => filename.includes('combined_')),
+  ).toBe(false);
+  expect(await fs.pathExists(path.join(folder, '.archive'))).toBe(false);
+  expect(await verifyArchive(root, 'exam')).toEqual({
+    ...manifest,
+    cleanupPending: false,
+  });
   expect((await measureProject(root, 'exam')).students).toBe(1);
   await cleanupArchive(root, 'exam'); // Restart after partial cleanup is safe.
 });
+it('preserves printed reference PDFs from the project root and excludes editor previews', async () => {
+  const {root, folder, exam} = await archiveFixture();
+  const expected = ['sujet.pdf', 'corrige.pdf', 'catalog.pdf'];
+  for (const [index, filename] of expected.entries()) {
+    const pdf = await PDFDocument.create();
+    pdf.addPage([400 + index, 600]);
+    await fs.writeFile(path.join(folder, filename), await pdf.save());
+  }
+  await fs.writeFile(path.join(folder, 'out/out.pdf'), 'disposable preview');
+  const manifest = await prepareArchive(root, 'exam', exam, 'admin');
+  expect(manifest.files.some((file) => file.filename === 'out/out.pdf')).toBe(
+    false,
+  );
+  for (const filename of expected) {
+    const document = manifest.files.find((file) => file.filename === filename);
+    expect(document).toBeDefined();
+    expect(await fs.readFile(path.join(folder, document!.filename))).toEqual(
+      await fs.readFile(path.join(folder, filename)),
+    );
+  }
+  expect(await verifyArchive(root, 'exam')).toEqual(manifest);
+});
+it('merges individual papers on demand without saving derivatives', async () => {
+  const {root, folder, exam} = await archiveFixture();
+  const corrections = path.join(folder, 'cr/corrections');
+  const second = await PDFDocument.create();
+  second.addPage([200, 300]);
+  second.addPage([250, 300]);
+  await fs.writeFile(
+    path.join(corrections, 'pdf/aaron.pdf'),
+    await second.save(),
+  );
+  const sizes = async (firstPageOnly: boolean) => {
+    const bytes = await mergeCorrectedPdfs(root, 'exam', firstPageOnly);
+    return (await PDFDocument.load(bytes))
+      .getPages()
+      .map((page) => Math.round(page.getWidth()));
+  };
+  // Active projects use filename order. Archived projects use AMC copy order.
+  expect(await sizes(false)).toEqual([200, 250, 595]);
+  expect(await sizes(true)).toEqual([200, 595]);
+  for (const [name, sql] of [
+    [
+      'capture',
+      "INSERT INTO capture_page VALUES(2,1,0,'a',10,10,0),(2,2,0,'b',10,10,0)",
+    ],
+    [
+      'scoring',
+      "INSERT INTO scoring_score VALUES(2,0,1,8,10,''); INSERT INTO scoring_question VALUES(2,1,0)",
+    ],
+    ['report', "INSERT INTO report_student VALUES(2,0,'aaron.pdf',1,20)"],
+  ] as const) {
+    const db = new DatabaseSync(path.join(folder, 'data', name + '.sqlite'));
+    db.exec(sql);
+    db.close();
+  }
+  // Clean up previously generated files when archiving an active project.
+  await fs.writeFile(path.join(corrections, 'combined_all.pdf'), 'stale');
+  await fs.writeFile(path.join(corrections, 'combined_firstpage.pdf'), 'stale');
+  await fs.outputFile(
+    path.join(corrections, 'pdf_firstpage/alice.pdf'),
+    'stale',
+  );
+  await prepareArchive(root, 'exam', exam, 'admin');
+  await cleanupArchive(root, 'exam');
+  expect(await sizes(false)).toEqual([595, 200, 250]);
+  expect(await sizes(true)).toEqual([595, 200]);
+  expect(await fs.readdir(corrections)).toEqual(['pdf']);
+  expect((await verifyArchive(root, 'exam')).cleanupPending).toBe(false);
+});
+it('keeps archived files verifiable under the new project name', async () => {
+  const {root, folder, exam} = await archiveFixture();
+  await prepareArchive(root, 'exam', exam, 'teacher');
+  await cleanupArchive(root, 'exam');
+  const original = await verifyArchive(root, 'exam');
+  await renameArchive(root, 'exam', 'renamed');
+  expect(await fs.pathExists(folder)).toBe(false);
+  expect(await verifyArchive(root, 'renamed')).toEqual({
+    ...original,
+    project: 'renamed',
+  });
+});
+it('recovers the permanent lock from disk and resumes an interrupted cleanup without a snapshot directory', async () => {
+  const {root, folder, exam} = await archiveFixture();
+  const metadata = await prepareArchive(root, 'exam', exam, 'teacher');
+  const lifecycle = new ProjectLifecycle(
+    {redis: {HGETALL: async () => ({})}} as unknown as AdminStore,
+    root,
+  );
+  expect(await lifecycle.state('exam')).toBe('archived');
+  await expect(lifecycle.writable('exam')).rejects.toThrow('archived');
+  expect(await fs.pathExists(path.join(folder, 'scans/a.png'))).toBe(true);
+  await fs.remove(path.join(folder, '.git'));
+  expect(await prepareArchive(root, 'exam', exam, 'another-user')).toEqual(
+    metadata,
+  );
+  await cleanupArchive(root, 'exam');
+  expect((await verifyArchive(root, 'exam')).cleanupPending).toBe(false);
+  expect(await fs.pathExists(path.join(folder, 'scans'))).toBe(false);
+  expect(
+    await fs.pathExists(path.join(folder, 'cr/corrections/pdf/alice.pdf')),
+  ).toBe(true);
+});
+it('blocks unsupported capture image schemas before publishing the lock or deleting inputs', async () => {
+  const {root, folder, exam} = await archiveFixture();
+  const capture = new DatabaseSync(path.join(folder, 'data/capture.sqlite'));
+  capture.exec(
+    'ALTER TABLE capture_zone RENAME COLUMN imagedata TO custom_image',
+  );
+  capture.close();
+  await expect(prepareArchive(root, 'exam', exam, 'teacher')).rejects.toThrow(
+    'Unsupported capture image schema',
+  );
+  expect(await fs.pathExists(path.join(folder, 'archive.json'))).toBe(false);
+  expect(await fs.pathExists(path.join(folder, 'scans/a.png'))).toBe(true);
+});
+it('supports subjects stored in the legacy output folder without a root subject', async () => {
+  const {root, folder, exam} = await archiveFixture();
+  await fs.move(
+    path.join(folder, 'sujet.pdf'),
+    path.join(folder, 'out/sujet.pdf'),
+  );
+  const manifest = await prepareArchive(root, 'exam', exam, 'admin');
+  expect(
+    manifest.files.some((file) => file.filename.endsWith('sujet.pdf')),
+  ).toBe(true);
+});
+it('does not require an output folder when the final subject is in the project root', async () => {
+  const {root, folder, exam} = await archiveFixture();
+  await fs.remove(path.join(folder, 'out'));
+  const manifest = await prepareArchive(root, 'exam', exam, 'admin');
+  expect(
+    manifest.files.some((file) => file.filename.endsWith('sujet.pdf')),
+  ).toBe(true);
+});
+it('preserves source data when the final subject is genuinely missing', async () => {
+  const {root, folder, exam} = await archiveFixture();
+  await fs.remove(path.join(folder, 'sujet.pdf'));
+  await expect(prepareArchive(root, 'exam', exam, 'admin')).rejects.toThrow(
+    'Final subject PDF is missing',
+  );
+  expect(await fs.pathExists(path.join(folder, 'scans/a.png'))).toBe(true);
+  expect(await fs.pathExists(path.join(folder, 'data/capture.sqlite'))).toBe(
+    true,
+  );
+  expect(await fs.pathExists(path.join(folder, 'archive.json'))).toBe(false);
+});
+it('accepts current corrected PDFs when legacy page annotation timestamps are unset', async () => {
+  const {root, exam} = await archiveFixture();
+  const manifest = await prepareArchive(root, 'exam', exam, 'admin');
+  expect(manifest.copies).toEqual([
+    {student: 1, copy: 0, filename: 'cr/corrections/pdf/alice.pdf'},
+  ]);
+  expect(await verifyArchive(root, 'exam')).toEqual(manifest);
+});
+it.each([
+  ['automatic capture', 'capture', 'UPDATE capture_page SET timestamp_auto=21'],
+  [
+    'manual correction',
+    'capture',
+    'UPDATE capture_page SET timestamp_manual=21',
+  ],
+  [
+    'grading or annotation settings',
+    'capture',
+    "UPDATE capture_variables SET value='21' WHERE name='annotate_source_change'",
+  ],
+  ['outdated PDF', 'report', 'UPDATE report_student SET timestamp=9'],
+  [
+    'missing PDF timestamp',
+    'report',
+    'UPDATE report_student SET timestamp=NULL',
+  ],
+  ['zero PDF timestamp', 'report', 'UPDATE report_student SET timestamp=0'],
+])(
+  'preserves source data when %s makes the corrected PDF stale',
+  async (_name, database, sql) => {
+    const {root, folder, exam} = await archiveFixture();
+    const capture = new DatabaseSync(path.join(folder, 'data/capture.sqlite'));
+    // A legacy image annotation must not make an outdated final PDF acceptable.
+    capture.exec('UPDATE capture_page SET timestamp_annotate=30');
+    capture.close();
+    const db = new DatabaseSync(
+      path.join(folder, 'data', database + '.sqlite'),
+    );
+    db.exec(sql);
+    db.close();
+    await expect(prepareArchive(root, 'exam', exam, 'admin')).rejects.toThrow(
+      'annotate all papers before archiving',
+    );
+    expect(await fs.pathExists(path.join(folder, 'scans/a.png'))).toBe(true);
+    expect(await fs.pathExists(path.join(folder, 'data/capture.sqlite'))).toBe(
+      true,
+    );
+    expect(await fs.pathExists(path.join(folder, 'archive.json'))).toBe(false);
+  },
+);
 it('leaves source scans and databases intact when final PDFs are incomplete', async () => {
   const {root, folder, exam} = await archiveFixture();
   const pdf = await PDFDocument.create();
@@ -242,27 +395,37 @@ it('leaves source scans and databases intact when final PDFs are incomplete', as
   expect(await fs.pathExists(path.join(folder, 'data/capture.sqlite'))).toBe(
     true,
   );
-  expect(await fs.pathExists(path.join(folder, '.archive/manifest.json'))).toBe(
-    false,
-  );
+  expect(await fs.pathExists(path.join(folder, 'archive.json'))).toBe(false);
 });
 it('does not delete source files after archive corruption', async () => {
   const {root, folder, exam} = await archiveFixture();
   await prepareArchive(root, 'exam', exam, 'admin');
-  await fs.appendFile(path.join(folder, '.archive/results.json'), 'corruption');
+  await fs.appendFile(path.join(folder, 'students.csv'), 'corruption');
   await expect(cleanupArchive(root, 'exam')).rejects.toThrow('checksum');
   expect(await fs.pathExists(path.join(folder, 'scans/a.png'))).toBe(true);
 });
-it('blocks deletion when unprocessed scans or captured copies without scores need review', async () => {
+it('allows extra files in scans and removes them only during archive cleanup', async () => {
   const {root, folder, exam} = await archiveFixture();
-  await fs.writeFile(path.join(folder, 'scans/orphan.pdf'), 'unprocessed');
+  const extra = path.join(folder, 'scans/PRC-CA1-000_1027_001.tif');
+  await fs.writeFile(extra, 'extra scan');
+  await prepareArchive(root, 'exam', exam, 'admin');
+  expect(await fs.pathExists(extra)).toBe(true);
+  await cleanupArchive(root, 'exam');
+  expect(await fs.pathExists(extra)).toBe(false);
+  expect((await verifyArchive(root, 'exam')).cleanupPending).toBe(false);
+});
+it('blocks archiving when AMC records a failed capture', async () => {
+  const {root, folder, exam} = await archiveFixture();
+  const db = new DatabaseSync(path.join(folder, 'data/capture.sqlite'));
+  db.exec("INSERT INTO capture_failed VALUES('failed.tif')");
+  db.close();
   await expect(prepareArchive(root, 'exam', exam, 'admin')).rejects.toThrow(
-    'unreferenced scan',
+    'Unprocessed scans',
   );
-  expect(await fs.pathExists(path.join(folder, 'data/capture.sqlite'))).toBe(
-    true,
-  );
-  await fs.remove(path.join(folder, 'scans/orphan.pdf'));
+  expect(await fs.pathExists(path.join(folder, 'scans/a.png'))).toBe(true);
+});
+it('blocks archiving when captured copies lack scores', async () => {
+  const {root, folder, exam} = await archiveFixture();
   const db = new DatabaseSync(path.join(folder, 'data/capture.sqlite'));
   db.exec(
     "INSERT INTO capture_page VALUES(2,1,0,'%PROJET/scans/a.png',10,10,20)",
@@ -765,20 +928,27 @@ describe.runIf(!!process.env.AMCUI_TEST_REDIS_URL)(
       app.use((error: AdminError, _req: any, res: any, _next: any) =>
         res.status(error.status || 500).json({error: error.message}),
       );
-      for (const endpoint of [
-        'scores',
-        'mark',
-        'ods',
-        'merged/all',
-        'graphics/sync',
-      ])
+      for (const endpoint of ['mark', 'ods', 'graphics/sync'])
         expect(
           (await request(app).get('/project/old/' + endpoint)).status,
         ).toBe(409);
       expect(
         (await request(app).post('/project/old/print').send({})).status,
       ).toBe(409);
-      expect((await request(app).get('/project/old/archive')).status).toBe(200);
+      for (const endpoint of [
+        'csv',
+        'scores',
+        'stats',
+        'gradefiles',
+        'static/data.json',
+        'merged/all',
+        'merged/firstpage',
+        'zip/annotate',
+        'annotated/1/0',
+      ])
+        expect(
+          (await request(app).get('/project/old/' + endpoint)).status,
+        ).toBe(200);
       expect(
         (
           await request(app)
@@ -793,6 +963,17 @@ describe.runIf(!!process.env.AMCUI_TEST_REDIS_URL)(
             .send({destinationProjectId: 'old'})
         ).status,
       ).toBe(409);
+      for (const endpoint of ['rename', 'delete'])
+        await request(app)
+          .post('/project/old/' + endpoint)
+          .expect(200);
+      await request(app).post('/project/old/graphics/delete').expect(409);
+      await redis.HSET('project:old:status', 'archiving', '1');
+      for (const endpoint of ['rename', 'delete'])
+        await request(app)
+          .post('/project/old/' + endpoint)
+          .expect(409);
+      await redis.HSET('project:old:status', 'archiving', '0');
       await expect(
         lifecycle.operation(['old'], true, async () => {}),
       ).rejects.toThrow('archived');
@@ -828,8 +1009,14 @@ describe.runIf(!!process.env.AMCUI_TEST_REDIS_URL)(
     });
     it('permits reading a published archive during cleanup retry and blocks writes', async () => {
       const root = await temporary();
-      await fs.ensureDir(path.join(root, 'exam/.archive'));
-      await fs.writeJson(path.join(root, 'exam/.archive/manifest.json'), {});
+      await fs.ensureDir(path.join(root, 'exam'));
+      await fs.writeJson(path.join(root, 'exam/archive.json'), {
+        version: 2,
+        project: 'exam',
+        archivedAt: 123,
+        cleanupPending: true,
+        files: [],
+      });
       await redis.HSET('project:exam:status', 'archiving', '1');
       const lifecycle = new ProjectLifecycle(store, root);
       const app = express();
@@ -839,9 +1026,9 @@ describe.runIf(!!process.env.AMCUI_TEST_REDIS_URL)(
       app.use((error: AdminError, _req: any, res: any, _next: any) =>
         res.status(error.status || 500).end(),
       );
-      expect((await request(app).get('/project/exam/archive')).status).toBe(
-        200,
-      );
+      expect(
+        (await request(app).get('/project/exam/archive/status')).status,
+      ).toBe(200);
       expect(
         (
           await request(app)

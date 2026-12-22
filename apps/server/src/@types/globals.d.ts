@@ -3,19 +3,6 @@
   export = StreamSplitter;
 }
 
-declare module 'pdf-page-counter' {
-  interface pdfData {
-    numpages: number;
-    numrender: number;
-    info: any;
-    metadata: any;
-    version: string;
-    text: string;
-  }
-  function pdf(dataBuffer: Buffer): pdfData;
-  export = pdf;
-}
-
 declare module 'u2f' {
   interface Request {
     version: string;

@@ -9,7 +9,7 @@ import {AdminAccounts} from './accounts.js';
 import {AdminJobs} from './jobs.js';
 import {ProjectLifecycle} from './lifecycle.js';
 import {diskWork} from './worker.js';
-import type {ArchiveManifest, DiskProject} from './disk.js';
+import {readArchive, type ArchiveMetadata, type DiskProject} from './disk.js';
 import {ExamDocuments} from '../exam/documents.js';
 import {asyncHandler, validateLogin} from '../security/login.js';
 import {hasControlCharacters, projectPath} from '../security/paths.js';
@@ -67,6 +67,7 @@ export class AdminService {
             'archiving',
             '1',
           );
+          this.lifecycle.changed(project);
           await progress('Waiting for project operations to finish');
           await this.documents.disconnectProject(project);
           await this.lifecycle.drain(project);
@@ -90,7 +91,7 @@ export class AdminService {
           const exam = await this.documents.withDocument(project, (doc) =>
             readExam(doc),
           );
-          const manifest = await diskWork<ArchiveManifest>(
+          const manifest = await diskWork<ArchiveMetadata>(
             {
               kind: 'prepare',
               root: this.lifecycle.root,
@@ -113,13 +114,13 @@ export class AdminService {
             bytesBefore: number;
             bytesAfter: number;
           }>({kind: 'cleanup', root: this.lifecycle.root, project});
-          await this.store.redis.DEL('project:' + project + ':gradefiles');
           await this.store.redis.DEL('exam:' + project);
           await this.store.redis.HSET('project:' + project + ':status', {
             archived: String(manifest.archivedAt),
             archiving: '0',
             locked: '0',
           });
+          this.lifecycle.changed(project);
           await this.measure(project);
           return {
             ...sizes,
@@ -127,26 +128,13 @@ export class AdminService {
           };
         })
         .catch(async (error) => {
-          // Validation failures leave the original project usable for corrections.
-          // Published archives remain frozen if cleanup needs to be retried.
-          if (
-            !(await fs.pathExists(
-              projectPath(
-                this.lifecycle.root,
-                job.target,
-                '.archive/manifest.json',
-              ),
-            ))
-          ) {
-            await fs.remove(
-              projectPath(this.lifecycle.root, job.target, '.archive-staging'),
-            );
-            await this.store.redis.HSET(
-              'project:' + job.target + ':status',
-              'archiving',
-              '0',
-            );
-          }
+          // The durable marker keeps a partially cleaned project permanently frozen.
+          await this.store.redis.HSET(
+            'project:' + job.target + ':status',
+            'archiving',
+            '0',
+          );
+          this.lifecycle.changed(job.target);
           throw error;
         }),
     );
@@ -480,96 +468,65 @@ export class AdminService {
           .json(await this.jobs.enqueue('merge', req.user!.username, id));
       }),
     );
-    router.post(
-      '/project/:project/archive/preview',
+    const preview: RequestHandler = asyncHandler(async (req, res) => {
+      const name = projectName(req.params.project);
+      const cached = await this.store.get<DiskProject>('project:' + hash(name));
+      res.json({
+        project: name,
+        bytes: cached?.bytes ?? null,
+        folders: cached?.folders ?? {},
+        measuredAt: cached?.measuredAt ?? null,
+        irreversible: true,
+        keep: [
+          'Questions and source assets',
+          'Final PDFs and corrected papers',
+          'Saved grades, imported files and numeric AMC data',
+        ],
+        remove: [
+          'Original scans and derived images',
+          'Stored scan image BLOBs',
+          'Git history',
+          'Build and preview files',
+        ],
+      });
+    });
+    const enqueue: RequestHandler = asyncHandler(async (req, res) => {
+      const name = projectName(req.params.project);
+      const metadata = await readArchive(this.lifecycle.root, name);
+      if (metadata && !metadata.cleanupPending) {
+        res.status(409).json({error: 'Project is already archived'});
+        return;
+      }
+      res
+        .status(202)
+        .json(await this.jobs.enqueue('archive', req.user!.username, name));
+    });
+    router.post('/project/:project/archive/preview', preview);
+    router.post('/project/:project/archive', enqueue);
+    app.use('/admin', router);
+    app.post('/project/:project/archive/preview', project, preview);
+    app.post('/project/:project/archive', project, enqueue);
+    app.get(
+      '/project/:project/archive/status',
+      project,
       asyncHandler(async (req, res) => {
         const name = projectName(req.params.project);
-        const cached = await this.store.get<DiskProject>(
-          'project:' + hash(name),
+        const metadata = await readArchive(this.lifecycle.root, name);
+        const job = (await this.jobs.list()).find(
+          (item) => item.kind === 'archive' && item.target === name,
         );
         res.json({
-          project: name,
-          bytes: cached?.bytes ?? null,
-          folders: cached?.folders ?? {},
-          measuredAt: cached?.measuredAt ?? null,
-          keep: [
-            'Questions and source assets',
-            'Final documents and corrected papers',
-            'Static grades, associations and per-question scores',
-          ],
-          remove: [
-            'Original scans and intermediate images',
-            'AMC grading databases',
-            'Git history',
-            'Build and preview files',
-          ],
-          irreversible: true,
+          state: await this.lifecycle.state(name),
+          cleanupPending: metadata?.cleanupPending || false,
+          job: job
+            ? {
+                id: job.id,
+                state: job.state,
+                progress: job.progress,
+                error: job.error,
+              }
+            : null,
         });
-      }),
-    );
-    router.post(
-      '/project/:project/archive',
-      asyncHandler(async (req, res) =>
-        res
-          .status(202)
-          .json(
-            await this.jobs.enqueue(
-              'archive',
-              req.user!.username,
-              projectName(req.params.project),
-            ),
-          ),
-      ),
-    );
-    app.use('/admin', router);
-
-    app.get(
-      '/project/:project/archive',
-      project,
-      asyncHandler(async (req, res) => {
-        const base = projectPath(
-          this.lifecycle.root,
-          req.params.project,
-          '.archive',
-        );
-        const manifest = await fs.readJson(base + '/manifest.json');
-        const results = await fs.readJson(base + '/results.json');
-        const exam = await fs.readJson(base + '/exam.json');
-        await this.accounts.activity(req.user!.username, 'human');
-        res.json({
-          manifest,
-          results,
-          exam,
-          cleanupPending:
-            (await this.store.redis.HGET(
-              'project:' + req.params.project + ':status',
-              'archiving',
-            )) === '1',
-        });
-      }),
-    );
-    app.get(
-      '/project/:project/archive/files/:id',
-      project,
-      asyncHandler(async (req, res) => {
-        const manifest = (await fs.readJson(
-          projectPath(
-            this.lifecycle.root,
-            req.params.project,
-            '.archive/manifest.json',
-          ),
-        )) as ArchiveManifest;
-        const file = manifest.files.find((file) => file.id === req.params.id);
-        if (!file) return res.sendStatus(404);
-        res.download(
-          projectPath(
-            this.lifecycle.root,
-            req.params.project,
-            '.archive',
-            file.filename,
-          ),
-          file.filename,
-        );
       }),
     );
   }

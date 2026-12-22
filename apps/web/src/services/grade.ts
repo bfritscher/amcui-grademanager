@@ -1,4 +1,4 @@
-import { reactive, computed } from 'vue';
+import { reactive, computed, watch } from 'vue';
 import Papa from 'papaparse';
 import { debounce } from 'lodash-es';
 import type { GradeRecord, GradeQuestion, Score, GradeFile, Stat } from '../components/models';
@@ -9,6 +9,10 @@ import { roundGrade, scaledGrade } from '@amcui/exam-core';
 
 export default class GradeService {
   private API;
+  private loadGeneration = 0;
+  get readOnly() {
+    return this.API.isReadOnly;
+  }
 
   grade = reactive({
     isLoading: true,
@@ -39,6 +43,7 @@ export default class GradeService {
   });
 
   acknowledgeWhy(why: string) {
+    if (this.API.isReadOnly) return;
     const ack = this.acknowledgedWhys.value;
     if (ack.indexOf(why) < 0) {
       ack.push(why);
@@ -101,6 +106,12 @@ export default class GradeService {
 
   constructor() {
     this.API = useApiStore();
+    watch(
+      () => [this.API.isReadOnly, this.API.project],
+      () => {
+        this.debounceSaveCSV.cancel();
+      }
+    );
   }
 
   startLoading() {
@@ -122,6 +133,10 @@ export default class GradeService {
   }
 
   loadData() {
+    if (this.API.options.status.archiving === '1') return;
+    const project = this.API.project;
+    const generation = ++this.loadGeneration;
+    this.debounceSaveCSV.cancel();
     this.startLoading();
     // reset data;
     this.grade.stats = [];
@@ -132,18 +147,22 @@ export default class GradeService {
     };
     this.grade.studentsLookup = {};
     this.API.$http.get(this.API.URL + '/project/' + this.API.project + '/csv').then((r: any) => {
+      if (generation !== this.loadGeneration || project !== this.API.project) return;
       this.parseCSV(r.data as string);
-      this.loadScores().then(() => {
-        this.calculateGrades();
+      this.loadScores(generation).then(() => {
+        if (generation !== this.loadGeneration || project !== this.API.project) return;
+        if (!this.API.isReadOnly) this.calculateGrades();
       });
     });
 
     this.API.$http.get(this.API.URL + '/project/' + this.API.project + '/stats').then((r: any) => {
-      this.grade.stats = r.data;
+      if (generation === this.loadGeneration && project === this.API.project)
+        this.grade.stats = r.data;
     });
 
     this.API.$http.get(this.API.URL + '/project/' + this.API.project + '/gradefiles').then(
       (r: any) => {
+        if (generation !== this.loadGeneration || project !== this.API.project) return;
         this.grade.files = r.data || [];
         this.grade.files.forEach((file) => {
           if (!file.meta.selected) {
@@ -157,10 +176,12 @@ export default class GradeService {
     );
   }
 
-  loadScores() {
+  loadScores(generation = this.loadGeneration) {
+    const project = this.API.project;
     this.startLoading();
     return this.API.$http.get(this.API.URL + '/project/' + this.API.project + '/scores').then(
       (r: any) => {
+        if (generation !== this.loadGeneration || project !== this.API.project) return;
         //pivot data
         this.grade.scores = {};
         this.grade.unmatched = {};
@@ -207,11 +228,11 @@ export default class GradeService {
         });
 
         // initial value for custom options data
-        if (!this.API.options.options.points_max) {
+        if (!this.API.isReadOnly && !this.API.options.options.points_max) {
           this.API.options.options.points_max = this.grade.maxPoints.toString();
         }
 
-        if (!this.API.options.options.final_grade_formula) {
+        if (!this.API.isReadOnly && !this.API.options.options.final_grade_formula) {
           this.API.options.options.final_grade_formula = 'row.Grade';
         }
         this.stopLoading();
@@ -225,6 +246,19 @@ export default class GradeService {
   // source server CSV local paste data or csv.
   // match by id key
   parseCSV(csv: string) {
+    if (this.API.isReadOnly) {
+      const result = Papa.parse<Record<string, unknown>>(csv, {
+        header: true,
+        dynamicTyping: (field) => field !== 'id',
+        skipEmptyLines: true
+      });
+      this.grade.students.fields = result.meta.fields || [];
+      this.grade.students.data = result.data;
+      this.grade.studentsLookup = Object.fromEntries(
+        result.data.map((row) => [String(row.id), row])
+      );
+      return;
+    }
     const result = Papa.parse(csv, {
       header: true,
       dynamicTyping: true,
@@ -271,12 +305,14 @@ export default class GradeService {
   }
 
   removeStudent(student: any) {
+    if (this.API.isReadOnly) return;
     this.unmatchStudent(student);
     this.grade.students.data.splice(this.grade.students.data.indexOf(student), 1);
     delete this.grade.studentsLookup[student.id];
   }
 
   unmatchStudent(student: any) {
+    if (this.API.isReadOnly) return;
     const score = this.grade.scores[student.id];
     if (score) {
       this.API.$http
@@ -293,12 +329,18 @@ export default class GradeService {
   }
 
   annotateScore(score: GradeRecord) {
+    if (this.API.isReadOnly) {
+      if (this.API.options.status.archived && this.API.options.status.archiving !== '1')
+        window.open(this.API.getAnnotatedURL(score.student, score.copy), '_blank', 'noopener');
+      return;
+    }
     this.API.$http.post(this.API.URL + '/project/' + this.API.project + '/annotate', {
       ids: [score.copy ? score.student + ':' + score.copy : score.student]
     });
   }
 
   annotateAll() {
+    if (this.API.isReadOnly) return;
     this.API.$http.post(this.API.URL + '/project/' + this.API.project + '/annotate');
   }
 
@@ -327,6 +369,7 @@ export default class GradeService {
   }
 
   importCols(file: GradeFile) {
+    if (this.API.isReadOnly) return;
     const studentLookupFunc = this.makeFunc(file.studentLookup);
     const lookupValueFunc = this.makeFunc(file.fileLookup);
     //merge field
@@ -360,6 +403,7 @@ export default class GradeService {
   }
 
   addNewFile(data: any, name?: string) {
+    if (this.API.isReadOnly) return;
     if (!name) {
       name = 'CSV#' + this.grade.files.length;
     }
@@ -387,10 +431,12 @@ export default class GradeService {
   }
 
   removeFile(file: GradeFile) {
+    if (this.API.isReadOnly) return;
     this.grade.files.splice(this.grade.files.indexOf(file), 1);
     this.saveFiles();
   }
   saveFiles() {
+    if (this.API.isReadOnly) return;
     this.API.$http.post(`${this.API.URL}/project/${this.API.project}/gradefiles`, this.grade.files);
   }
 
@@ -424,6 +470,7 @@ export default class GradeService {
   }
 
   calculateGrades() {
+    if (this.API.isReadOnly) return;
     // ensure options exists
     if (isNaN(Number(this.API.options.options.node_grain))) {
       this.API.options.options.node_grain = '0.1';
@@ -474,6 +521,7 @@ export default class GradeService {
   }
 
   saveCSV() {
+    if (this.API.isReadOnly) return;
     this.API.$http({
       method: 'POST',
       url: this.API.URL + '/project/' + this.API.project + '/csv',
@@ -486,7 +534,7 @@ export default class GradeService {
 
   debounceSaveCSV = debounce(
     () => {
-      if (!this.grade.isLoading) {
+      if (!this.grade.isLoading && !this.API.isReadOnly) {
         this.saveCSV();
       }
     },

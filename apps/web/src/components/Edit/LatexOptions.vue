@@ -11,7 +11,7 @@
       <q-tab name="latexPreviewQ" label="questions_definition.tex" icon="sym_o_lock" />
       <q-tab name="latexPreviewL" label="questions_layout.tex" icon="sym_o_lock" />
       <q-tab name="dataJson" label="data.json" icon="sym_o_lock" />
-      <q-tab name="import" label="Import" />
+      <q-tab v-if="!examService.readOnly" name="import" label="Import" />
     </q-tabs>
     <q-space />
     <q-btn flat aria-label="close" icon="sym_o_close" @click="$emit('close')" />
@@ -22,7 +22,7 @@
       <codemirror
         v-if="editor.selectedTab === 'latexSource'"
         :model-value="examService.exam.source"
-        :options="editor.latexSourceOptions"
+        :options="{ ...editor.latexSourceOptions, readOnly: examService.readOnly }"
         @update:model-value="examService.updateSource($event)"
       ></codemirror>
       <codemirror
@@ -43,7 +43,7 @@
       <div v-if="editor.selectedTab === 'import'">
         <codemirror
           v-model="editor.importSource"
-          :options="editor.latexSourceOptions"
+          :options="{ ...editor.latexSourceOptions, readOnly: examService.readOnly }"
           class="border"
         ></codemirror>
         Past AMC Latex code here (amcui layout and question definition), then

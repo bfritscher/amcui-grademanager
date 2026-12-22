@@ -3,6 +3,7 @@ import type {RequestHandler} from 'express';
 import {AdminError, AdminStore} from './store.js';
 import {projectPath} from '../security/paths.js';
 import {asyncHandler} from '../security/login.js';
+import {readArchive} from './disk.js';
 
 export class ProjectLifecycle {
   private operations = new Map<string, number>();
@@ -10,17 +11,28 @@ export class ProjectLifecycle {
     readonly store: AdminStore,
     readonly root: string,
   ) {}
-  async state(project: string): Promise<'active' | 'archiving' | 'archived'> {
-    projectPath(this.root, project);
+  private listeners = new Set<(project: string) => void>();
+  onChange(listener: (project: string) => void) {
+    this.listeners.add(listener);
+  }
+  changed(project: string) {
+    this.listeners.forEach((listener) => listener(project));
+  }
+  async status(project: string) {
     const status = await this.store.redis.HGETALL(
       'project:' + project + ':status',
     );
+    const archive = await readArchive(this.root, project);
+    if (archive) status.archived = String(archive.archivedAt);
+    return status;
+  }
+  async state(project: string): Promise<'active' | 'archiving' | 'archived'> {
+    projectPath(this.root, project);
+    const status = await this.status(project);
     if (status.archiving === '1') return 'archiving';
     if (
       status.archived ||
-      (await fs.pathExists(
-        projectPath(this.root, project, '.archive/manifest.json'),
-      ))
+      (await fs.pathExists(projectPath(this.root, project, 'archive.json')))
     )
       return 'archived';
     return 'active';
@@ -69,6 +81,14 @@ export class ProjectLifecycle {
       return;
     }
     projectPath(this.root, project);
+    // Control/status requests must remain available while the worker drains work.
+    if (
+      req.method === 'GET' &&
+      ['/archive/status', '/options'].includes(req.path)
+    ) {
+      next();
+      return;
+    }
     const releases = [this.begin(project)];
     const release = () => releases.forEach((done) => done());
     // A client disconnect does not mean its asynchronous disk mutation stopped.
@@ -80,22 +100,39 @@ export class ProjectLifecycle {
     } as typeof res.end;
     res.once('finish', release);
     const state = await this.state(project);
+    res.locals.projectReadOnly = state !== 'active';
     const copy =
       req.method === 'POST' &&
       /^\/copy\/(project|content|graphics|codes)$/.test(req.path);
     const read =
       req.method === 'GET' &&
-      (/^\/archive(?:\/|$)/.test(req.path) ||
-        req.path === '/options' ||
-        /^\/static\/src\//.test(req.path));
-    const publishedRead =
-      read &&
-      (await fs.pathExists(
-        projectPath(this.root, project, '.archive/manifest.json'),
-      ));
+      ([
+        '/csv',
+        '/scores',
+        '/stats',
+        '/gradefiles',
+        '/dbversions',
+        '/zip/pdf',
+        '/zip/annotate',
+        '/merged/all',
+        '/merged/firstpage',
+      ].includes(req.path) ||
+        /^\/annotated\/\d+\/\d+$/.test(req.path) ||
+        req.path === '/static/data.json' ||
+        /^\/static\/src\//.test(req.path) ||
+        (req.path.startsWith('/static/') &&
+          !!(await readArchive(this.root, project))?.files.some(
+            (file) => file.filename === req.path.slice('/static/'.length),
+          )));
+    const projectManagement =
+      req.method === 'POST' && ['/rename', '/delete'].includes(req.path);
+    const archiveControl =
+      req.method === 'POST' &&
+      ['/archive', '/archive/preview'].includes(req.path);
     if (
-      (state === 'archiving' && !publishedRead) ||
-      (state === 'archived' && !(copy || read))
+      state === 'archiving' ||
+      (state === 'archived' &&
+        !(copy || read || archiveControl || projectManagement))
     )
       throw new AdminError('Project is archived or being archived', 409);
     if (copy && req.path !== '/copy/project') {

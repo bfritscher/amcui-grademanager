@@ -18,7 +18,7 @@
       </template>
     </q-banner>
 
-    <q-banner v-if="!examService.exam.source" class="text-white bg-red">
+    <q-banner v-if="!API.isReadOnly && !examService.exam.source" class="text-white bg-red">
       <div class="row items-center">
         This project's templace file is empty! Select a template:
         <q-select
@@ -60,6 +60,7 @@
         icon="sym_o_undo"
         color="grey-8"
         aria-label="undo"
+        :disable="API.isReadOnly"
         @click="examService.undo"
       >
         <q-tooltip>Undo</q-tooltip>
@@ -71,6 +72,7 @@
         icon="sym_o_redo"
         color="grey-8"
         aria-label="redo"
+        :disable="API.isReadOnly"
         @click="examService.redo"
       >
         <q-tooltip>Redo</q-tooltip>
@@ -114,7 +116,13 @@
         @click="editor.isLatexOptionVisible = !editor.isLatexOptionVisible"
         >LaTeX options</q-btn
       >
-      <q-btn aria-label="print" color="negative" flat class="gt-xs" @click="examService.print()"
+      <q-btn
+        aria-label="print"
+        color="negative"
+        flat
+        class="gt-xs"
+        :disable="API.isReadOnly"
+        @click="examService.print()"
         >Print</q-btn
       >
     </q-toolbar>
@@ -170,6 +178,10 @@ export default defineComponent({
       if (debounceTimer) {
         window.clearTimeout(debounceTimer);
       }
+      if (API.isReadOnly || !API.projectReady) {
+        editor.previewWait = false;
+        return;
+      }
       if (new Date().getTime() - editor.lastPreview > editor.waitTime) {
         editor.previewWait = false;
         if (!examService.exam.source) return;
@@ -198,9 +210,9 @@ export default defineComponent({
     );
 
     watch(
-      () => API.yjsSynced,
+      () => API.projectReady,
       () => {
-        editor.isLoading = !API.yjsSynced;
+        editor.isLoading = !API.projectReady;
       },
       { immediate: true }
     );
@@ -215,7 +227,16 @@ export default defineComponent({
       }
     );
 
+    watch(
+      () => API.isReadOnly,
+      () => {
+        window.clearTimeout(debounceTimer);
+        editor.previewWait = false;
+      }
+    );
+
     function shortcutListener(e: KeyboardEvent) {
+      if (API.isReadOnly) return;
       if (e.ctrlKey && e.key === 'z') {
         examService.undo();
       }
@@ -228,6 +249,7 @@ export default defineComponent({
       document.addEventListener('keydown', shortcutListener);
     });
     onUnmounted(() => {
+      window.clearTimeout(debounceTimer);
       document.removeEventListener('keydown', shortcutListener);
     });
 

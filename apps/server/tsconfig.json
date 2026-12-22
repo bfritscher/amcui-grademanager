@@ -16,6 +16,7 @@
     "resolveJsonModule": true,
     "esModuleInterop": true,
     "skipLibCheck": true,
+    "paths": {"acl2": ["./src/@types/acl2/index.d.ts"]},
     "types": ["jest", "node"]
   },
   "ts-node": {

@@ -14,6 +14,7 @@
       <draggable
         v-else
         v-model="sections"
+        :disabled="examService.readOnly"
         group="section"
         tag="ol"
         item-key="id"
@@ -52,7 +53,7 @@
               label="Copy"
               color="primary"
               unelevated
-              :disable="copySummary.sections == 0 || !ui.copyToName || !API.yjsSynced"
+              :disable="copySummary.sections == 0 || !ui.copyToName || !API.projectReady"
               :loading="examService.copy.busy"
               @click="examService.copyTo(ui.copyToName)"
             />
@@ -128,6 +129,7 @@ export default defineComponent({
         update(() => {
           const needle = val.toLowerCase();
           ui.copyOptions = store.projects
+            .filter((p) => !p.status?.archived && p.status?.archiving !== '1')
             .map((p) => p.project)
             .filter((v) => v.toLowerCase().indexOf(needle) > -1);
         });

@@ -22,7 +22,7 @@
                   color="negative"
                   flat
                   icon="sym_o_delete_forever"
-                  :disable="sourceProperties.includes(key)"
+                  :disable="examService.readOnly || sourceProperties.includes(key)"
                   @click="examService.removeProperty(key)"
                 />
               </template>
@@ -80,7 +80,10 @@ export default defineComponent({
       () => {
         sourceProperties.value = examService.getPropertiesFromLatexLayout();
         for (const key of sourceProperties.value) {
-          if (!Object.prototype.hasOwnProperty.call(examService.exam.properties, key)) {
+          if (
+            !examService.readOnly &&
+            !Object.prototype.hasOwnProperty.call(examService.exam.properties, key)
+          ) {
             examService.updateProperty(key, '');
           }
         }

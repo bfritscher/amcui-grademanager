@@ -10,12 +10,13 @@
       {{ ticked ? 'yes' : 'no' }}
     </td>
     <td class="text-center">
-      <q-select v-model="type" :options="options"></q-select>
+      <q-select v-model="type" :disable="API.isReadOnly" :options="options"></q-select>
     </td>
     <td class="text-center">
       <q-btn
         v-for="(btnColor, index) in colors"
         :key="index"
+        :disable="API.isReadOnly"
         class="q-mx-sm"
         :style="`background-color: ${btnColor}`"
         :class="{ selected: color === btnColor }"
@@ -59,6 +60,7 @@ const type = computed({
     return props.value[`symbole_${Number(props.toBeTicked)}_${Number(props.ticked)}_type`];
   },
   set(newValue: string) {
+    if (API.isReadOnly) return;
     API.options.options[`symbole_${Number(props.toBeTicked)}_${Number(props.ticked)}_type`] =
       newValue;
     // to save options from parent
@@ -70,6 +72,7 @@ const color = computed({
     return props.value[`symbole_${Number(props.toBeTicked)}_${Number(props.ticked)}_color`];
   },
   set(newValue: string) {
+    if (API.isReadOnly) return;
     API.options.options[`symbole_${Number(props.toBeTicked)}_${Number(props.ticked)}_color`] =
       newValue;
     // to save options from parent

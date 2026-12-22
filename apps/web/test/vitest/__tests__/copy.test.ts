@@ -58,7 +58,8 @@ beforeEach(() => {
   ]);
   mocks.api = reactive({
     project: 'source',
-    yjsSynced: true,
+    isReadOnly: false,
+    projectReady: true,
     getYdoc: () => current,
     newLog: () => ({}),
     getProjectList: vi.fn(),
@@ -100,6 +101,24 @@ function copyButton() {
 }
 
 describe('Activate copy / CopyTo', () => {
+  it('copies from an archived source without editing it or sending a live synchronization snapshot', async () => {
+    mocks.api.isReadOnly = true;
+    const page = await drawer();
+    const store = useExamStore();
+    const before = readExam(source);
+    expect(() => store.updateSection(store.exam.sections[0], { title: 'Changed' })).toThrow(
+      'read-only'
+    );
+    await page.findAllComponents(QCheckbox)[0].trigger('click');
+    page.findComponent(QSelect).vm.$emit('update:modelValue', 'destination');
+    await nextTick();
+    await copyButton().trigger('click');
+    await flushPromises();
+    expect(mocks.copyContent).toHaveBeenCalledTimes(1);
+    expect(mocks.copyContent.mock.calls[0][1]).not.toHaveProperty('sourceSnapshot');
+    expect(readExam(source)).toEqual(before);
+    expect(readExam(destination).sections).toHaveLength(2);
+  });
   it('selects a section in the drawer and copies to another project before navigation, with no reload replay', async () => {
     const page = await drawer();
     const store = useExamStore();
@@ -161,11 +180,11 @@ describe('Activate copy / CopyTo', () => {
     expect(store.copy.busy).toBe(false);
     expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ type: 'positive' }));
     expect(localStorage.getItem('AMCUI_COPY_KEY')).toBeNull();
-    mocks.api.yjsSynced = false;
+    mocks.api.projectReady = false;
     await nextTick();
     current = destination;
     mocks.api.project = 'destination';
-    mocks.api.yjsSynced = true;
+    mocks.api.projectReady = true;
     await nextTick();
     expect(store.exam.sections).toHaveLength(2);
     expect(mocks.copyContent).toHaveBeenCalledTimes(1);
@@ -216,11 +235,11 @@ describe('Activate copy / CopyTo', () => {
     const store = useExamStore();
     store.toggleCopy(store.exam.sections[0]);
     localStorage.setItem('AMCUI_COPY_KEY', '{"dest":"destination","sections":{}}');
-    mocks.api.yjsSynced = false;
+    mocks.api.projectReady = false;
     await nextTick();
     current = destination;
     mocks.api.project = 'destination';
-    mocks.api.yjsSynced = true;
+    mocks.api.projectReady = true;
     await nextTick();
     expect(store.copy.selected.size).toBe(0);
     expect(store.exam.sections).toHaveLength(1);

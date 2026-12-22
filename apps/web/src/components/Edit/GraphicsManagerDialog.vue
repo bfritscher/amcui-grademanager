@@ -145,8 +145,7 @@
                     :class="{ unused: !item.used }"
                   >
                     <div class="ellipsis">
-                      <q-tooltip>{{ item.name }}</q-tooltip
-                      >{{ item.name }}
+                      <q-tooltip>{{ item.name }}</q-tooltip>{{ item.name }}
                     </div>
                     <q-space />
                     <q-btn

@@ -2,6 +2,7 @@
   <div class="bg-secondary shadow-1 q-mb-sm">
     <div class="row q-pa-md items-center">
       <q-input
+        :disable="gradeService.readOnly"
         :model-value="file.studentLookup"
         label="StudentLookup"
         debounce="1000"
@@ -10,6 +11,7 @@
         @update:model-value="updateOnBlur('studentLookup', $event)"
       ></q-input>
       <q-select
+        :disable="gradeService.readOnly"
         :model-value="file.demoid"
         class="q-mx-md"
         label="test student id"
@@ -26,6 +28,7 @@
     </div>
     <div class="row q-pb-md q-px-md">
       <q-input
+        :disable="gradeService.readOnly"
         :model-value="file.fileLookup"
         label="CurrentFileLookup"
         debounce="1000"
@@ -33,7 +36,9 @@
         :spellcheck="false"
         @update:model-value="updateOnBlur('fileLookup', $event)"
       ></q-input>
-      <q-btn color="negative" flat @click="$emit('importCols')">import selected columns</q-btn>
+      <q-btn :disable="gradeService.readOnly" color="negative" flat @click="$emit('importCols')"
+        >import selected columns</q-btn
+      >
     </div>
   </div>
   <q-markup-table dense flat class="my-table">
@@ -44,6 +49,7 @@
         <th v-for="(key, index) in file.meta.fields" :key="index">
           <div class="row">
             <q-checkbox
+              :disable="gradeService.readOnly"
               :model-value="!!file.meta.selected[index]"
               :label="key"
               color="primary"
@@ -52,8 +58,16 @@
                 gradeService.saveFiles();
               "
             ></q-checkbox>
-            <q-btn flat size="md" padding="xs" icon="sym_o_edit" @click.prevent.stop="">
+            <q-btn
+              :disable="gradeService.readOnly"
+              flat
+              size="md"
+              padding="xs"
+              icon="sym_o_edit"
+              @click.prevent.stop=""
+            >
               <q-popup-edit
+                v-if="!gradeService.readOnly"
                 v-slot="scope"
                 :model-value="key"
                 title="Rename column"
@@ -63,6 +77,7 @@
                 <div class="row">
                   <q-input
                     v-model="scope.value"
+                    :disable="gradeService.readOnly"
                     type="text"
                     dense
                     autofocus
@@ -70,6 +85,7 @@
                     @keyup.esc="scope.cancel"
                   />
                   <q-btn
+                    :disable="gradeService.readOnly"
                     flat
                     padding="xs"
                     size="md"
@@ -85,7 +101,14 @@
           </div>
         </th>
         <th>
-          <q-btn flat padding="xs" size="md" label="add column" @click="addColumn"></q-btn>
+          <q-btn
+            :disable="gradeService.readOnly"
+            flat
+            padding="xs"
+            size="md"
+            label="add column"
+            @click="addColumn"
+          ></q-btn>
         </th>
       </tr>
     </thead>
@@ -100,6 +123,7 @@
         <td v-for="key in file.meta.fields" :key="key" :class="{ 'text-right': !isNaN(row[key]) }">
           {{ row[key] }}
           <q-popup-edit
+            v-if="!gradeService.readOnly"
             v-slot="scope"
             v-model="row[key]"
             buttons
@@ -107,6 +131,7 @@
           >
             <q-input
               v-model="scope.value"
+              :disable="gradeService.readOnly"
               type="text"
               dense
               autofocus
@@ -117,6 +142,7 @@
         </td>
         <td class="text-center">
           <q-btn
+            :disable="gradeService.readOnly"
             flat
             size="md"
             padding="xs"
@@ -132,9 +158,17 @@
     </tbody>
   </q-markup-table>
   <q-separator />
-  <q-btn color="primary" class="q-ma-md" @click="addRow">Add Row</q-btn>
-  <q-btn class="q-ma-md" @click="renameFile">Rename File</q-btn>
-  <q-btn color="negative" class="q-ma-md" @click="$emit('removeFile')">Remove File</q-btn>
+  <q-btn :disable="gradeService.readOnly" color="primary" class="q-ma-md" @click="addRow"
+    >Add Row</q-btn
+  >
+  <q-btn :disable="gradeService.readOnly" class="q-ma-md" @click="renameFile">Rename File</q-btn>
+  <q-btn
+    :disable="gradeService.readOnly"
+    color="negative"
+    class="q-ma-md"
+    @click="$emit('removeFile')"
+    >Remove File</q-btn
+  >
 </template>
 <script lang="ts">
 import { useQuasar } from 'quasar';

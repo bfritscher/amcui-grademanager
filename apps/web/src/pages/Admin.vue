@@ -535,7 +535,7 @@ async function archive(items: Row[]) {
     if (
       !(await confirm(
         `Archive ${active.map((row) => row.name).join(', ')}?`,
-        `Current size: ${size(bytes)}. Keep final PDFs, static grades and reusable questions. Permanently remove source scans, grading databases, intermediate files and Git history after verification. These projects cannot return to grading mode.`
+        `Current size: ${size(bytes)}. Keep final PDFs, saved grades, numeric AMC data and reusable questions in the normal project views. Permanently remove source scans, stored scan images, intermediate files and Git history after verification. These projects cannot return to grading mode.`
       ))
     )
       return;

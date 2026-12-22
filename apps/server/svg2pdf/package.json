@@ -11,6 +11,6 @@
   "license": "ISC",
   "description": "",
   "dependencies": {
-    "puppeteer": "23.3.0"
+    "puppeteer": "23.11.1"
   }
 }

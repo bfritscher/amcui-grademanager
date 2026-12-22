@@ -26,6 +26,7 @@
     </router-link>
     <draggable
       v-model="questions"
+      :disabled="examService.readOnly"
       group="question"
       tag="ol"
       item-key="id"
